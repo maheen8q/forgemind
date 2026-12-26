@@ -4,7 +4,7 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
-from forgemind import logic, nodes
+from forgemind import logic, nodes, record
 from forgemind.graph import build_graph, initial_state
 from forgemind.schemas import (
     CapacityClaim,
@@ -188,3 +188,31 @@ def test_capacity_counts_whole_jobs_only():
     assert "at most 18 jobs" in text
     assert "needs 201 min" in text
     assert "DOES NOT FIT" in text
+
+
+def test_model_cannot_claim_a_computation():
+    with pytest.raises(ValidationError):
+        FindingDraft(**{**draft("t").model_dump(), "basis": "calculation"})
+
+
+def test_code_records_whether_a_quote_was_found():
+    found = logic.make_finding(draft("t"), "x-01", "A flood routing app.")
+    missing = logic.make_finding(draft("t"), "x-01", "Something else.")
+    assert found.evidence[0].verified
+    assert not missing.evidence[0].verified
+
+
+def test_run_record_round_trips(tmp_path):
+    state = initial_state("A flood routing app.", TEAM)
+    result = run(FakeModel("satisfied"))
+    findings = [f for r in logic.latest_reviews(result["reviews"]).values() for f in r.findings]
+    saved = record.build(
+        state, result, findings, result["report"], project="demo", mode="critic",
+        models={"main": "fake"}, checks=[], tokens=5, seconds=1.0,
+    )
+    out = record.save(saved, "# report", tmp_path)
+    loaded = record.RunRecord.model_validate_json(out.with_suffix(".json").read_text(encoding="utf-8"))
+    assert loaded == saved
+    assert loaded.proposal == "A flood routing app."
+    assert len(loaded.reviews) == 4  # original three plus one revision
+    assert loaded.challenges[0].id == "c1"

@@ -7,6 +7,7 @@ from .schemas import (
     CapacityClaim,
     Challenge,
     CritiqueDraft,
+    Evidence,
     Finding,
     FindingDraft,
     Response,
@@ -40,8 +41,15 @@ def quote_found(quote: str, source: str) -> bool:
 
 
 def make_finding(draft: FindingDraft, finding_id: str, source: str) -> Finding:
-    verified = quote_found(draft.quote, source) if draft.quote else None
-    return Finding(**draft.model_dump(), id=finding_id, quote_verified=verified)
+    evidence = []
+    if draft.quote:
+        found = quote_found(draft.quote, source)
+        evidence.append(Evidence(kind="proposal_quote", detail=draft.quote, verified=found))
+    return Finding(**draft.model_dump(), id=finding_id, evidence=evidence)
+
+
+def computed_evidence(claims: list[CapacityClaim]) -> list[Evidence]:
+    return [Evidence(kind="computation", detail=check_capacity(c), verified=True) for c in claims]
 
 
 def latest_reviews(reviews: list[Review]) -> dict[str, Review]:

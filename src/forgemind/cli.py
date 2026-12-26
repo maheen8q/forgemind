@@ -13,7 +13,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.runnables import RunnableLambda
 
-from . import logic, nodes, render
+from . import logic, nodes, record, render
 from .graph import build_graph, initial_state
 from .schemas import TeamContext
 
@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--hours", type=float, required=True, help="productive hours per person")
     parser.add_argument("--skills", default="", help="comma separated")
     parser.add_argument("--mode", choices=["baseline", "panel", "critic"], default="critic")
+    parser.add_argument("--project", help="name to group runs by (default: file name)")
     args = parser.parse_args()
 
     load_dotenv()
@@ -68,7 +69,7 @@ def main():
         "recursion_limit": 15,  # backstop; the longest normal path is 8 steps
     }
     start = time.time()
-    challenges, checks = [], []
+    challenges, checks, result = [], [], {}
     try:
         if args.mode == "baseline":
             runner = RunnableLambda(lambda s: nodes.baseline(model, s))
@@ -80,18 +81,26 @@ def main():
             latest = logic.latest_reviews(result["reviews"])
             findings = [f for r in latest.values() for f in r.findings]
             report = result["report"]
-            checks = [logic.check_capacity(x) for x in result["problem"].capacity_claims]
+            checks = logic.computed_evidence(result["problem"].capacity_claims)
     except Exception as exc:
         sys.exit(f"\nRun failed: {type(exc).__name__}: {exc}\nCheck your key, model name and network.")
 
     tokens = sum(u.get("total_tokens", 0) for u in usage.usage_metadata.values())
+    seconds = time.time() - start
+    models = {"main": model_name}
+    if args.mode == "critic":
+        models["critic"] = critic_name
+    run = record.build(
+        state, result, findings, report,
+        project=args.project or Path(args.proposal).stem,
+        mode=args.mode, models=models, checks=checks, tokens=tokens, seconds=seconds,
+    )
     used_critic = f" critic_model={critic_name}" if args.mode == "critic" else ""
-    footer = f"\n---\nmode={args.mode} model={model_name}{used_critic} seconds={time.time() - start:.0f} tokens={tokens}\n"
-    out = Path("runs") / f"{datetime.now():%Y%m%d-%H%M%S}-{args.mode}.md"
-    out.parent.mkdir(exist_ok=True)
-    out.write_text(render.markdown(findings, report, challenges, checks) + footer, encoding="utf-8")
+    footer = f"\n---\nrun={run.run_id} mode={args.mode} model={model_name}{used_critic} seconds={seconds:.0f} tokens={tokens}\n"
+    body = render.markdown(findings, report, challenges, [e.detail for e in checks])
+    out = record.save(run, body + footer, Path("runs"))
     print(f"\nVerdict: {report.verdict if report else 'none'} | findings: {len(findings)}")
-    print(f"Saved {out}")
+    print(f"Saved {out} and {out.with_suffix('.json').name}")
 
 
 if __name__ == "__main__":

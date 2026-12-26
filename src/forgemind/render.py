@@ -30,8 +30,8 @@ def markdown(findings, report, challenges=(), checks=()) -> str:
             f"- Reasoning: {f.reasoning}",
             f"- Basis: {f.basis}",
         ]
-        if f.quote:
-            mark = "found in proposal" if f.quote_verified else "NOT FOUND in proposal"
-            out.append(f'- Quote ({mark}): "{f.quote}"')
+        for e in f.evidence:
+            mark = "found in proposal" if e.verified else "NOT FOUND in proposal"
+            out.append(f'- Quote ({mark}): "{e.detail}"')
         out.append(f"- Action: {f.action}")
     return "\n".join(out) + "\n"

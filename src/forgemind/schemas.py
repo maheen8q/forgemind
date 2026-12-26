@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 Role = Literal["technical", "feasibility", "product"]
 ROLES: tuple[Role, ...] = ("technical", "feasibility", "product")
 
-Basis = Literal["from_input", "calculation", "model_knowledge", "inference"]
+Basis = Literal["from_input", "model_knowledge", "inference"]
 Severity = Literal["blocker", "major", "minor"]
 Verdict = Literal["proceed", "reduce_scope", "pivot", "reject"]
 
@@ -48,9 +48,17 @@ class FindingDraft(BaseModel):
     action: str
 
 
+class Evidence(BaseModel):
+    """Built by code only, never by the model."""
+
+    kind: Literal["proposal_quote", "computation"]
+    detail: str
+    verified: bool  # True only if code checked it
+
+
 class Finding(FindingDraft):
     id: str
-    quote_verified: bool | None = None  # set by code, not by the model
+    evidence: list[Evidence] = []
 
 
 class ReviewDraft(BaseModel):

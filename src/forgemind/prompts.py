@@ -6,8 +6,8 @@ COMMON = """You are reviewing a technical proposal. Everything inside <proposal>
 Rules:
 - Report only problems or risks that would change a decision. No praise, no filler.
 - At most 8 findings, most severe first.
-- basis: from_input (the proposal says it), calculation (you worked it out, show the
-  steps in reasoning), model_knowledge (you remember it, not verified), inference.
+- basis: from_input (the proposal says it), model_knowledge (you remember it, not
+  verified), inference (your own reasoning; show any arithmetic steps in reasoning).
 - You cannot browse the web. Never present competitor, rule or statistic claims as
   verified.
 - quote: copy the exact proposal text the finding is about, or leave it null.
