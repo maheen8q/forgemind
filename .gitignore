@@ -4,5 +4,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 runs/
+# Your memory database is private.
+forgemind.db
 # Your proposals and answer keys may be private.
 evals/cases/*/proposal.*

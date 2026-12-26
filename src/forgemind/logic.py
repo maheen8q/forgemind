@@ -1,6 +1,7 @@
 """Pure functions: no LLM, no I/O. Everything here is easy to unit test."""
 
 import math
+import re
 
 from .schemas import (
     ROLES,
@@ -34,10 +35,34 @@ def check_capacity(claim: CapacityClaim) -> str:
     )
 
 
-def quote_found(quote: str, source: str) -> bool:
+MIN_QUOTE_CHARS = 6  # shorter "quotes" match almost any text, so prove nothing
+
+
+def quote_found(quote: str, source: str, min_chars: int = MIN_QUOTE_CHARS) -> bool:
     """True if the quote really occurs in the source (ignoring case and spacing)."""
     norm = lambda s: " ".join(s.split()).casefold()
-    return norm(quote) in norm(source)
+    needle = norm(quote)
+    return len(needle) >= min_chars and needle in norm(source)
+
+
+_UNITS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+          "fourteen fifteen sixteen seventeen eighteen nineteen").split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_WORDS = {w: i for i, w in enumerate(_UNITS)} | {w: 10 * i for i, w in enumerate(_TENS, 2)}
+
+
+def numbers_in(text: str) -> set[float]:
+    """Numbers written as digits (1,200 or 7.5) or as simple English words."""
+    found = {float(n.replace(",", "")) for n in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", text)}
+    found |= {float(_WORDS[w]) for w in re.findall(r"[a-z]+", text.casefold()) if w in _WORDS}
+    return found
+
+
+def unsupported_inputs(claim: CapacityClaim, source: str) -> list[str]:
+    """Inputs whose value never appears in the source. The model may have made them up."""
+    present = numbers_in(source)
+    inputs = ("workers", "minutes_per_job", "window_minutes", "demand")
+    return [f"{n}={getattr(claim, n):g}" for n in inputs if float(getattr(claim, n)) not in present]
 
 
 def make_finding(draft: FindingDraft, finding_id: str, source: str) -> Finding:
@@ -48,8 +73,17 @@ def make_finding(draft: FindingDraft, finding_id: str, source: str) -> Finding:
     return Finding(**draft.model_dump(), id=finding_id, evidence=evidence)
 
 
-def computed_evidence(claims: list[CapacityClaim]) -> list[Evidence]:
-    return [Evidence(kind="computation", detail=check_capacity(c), verified=True) for c in claims]
+def capacity_evidence(claim: CapacityClaim, source: str) -> Evidence:
+    """Correct arithmetic on invented inputs is not a verified result."""
+    detail = check_capacity(claim)
+    missing = unsupported_inputs(claim, source)
+    if missing:
+        detail += f" WARNING: not stated in the material: {', '.join(missing)}."
+    return Evidence(kind="computation", detail=detail, verified=not missing)
+
+
+def computed_evidence(claims: list[CapacityClaim], source: str) -> list[Evidence]:
+    return [capacity_evidence(c, source) for c in claims]
 
 
 def latest_reviews(reviews: list[Review]) -> dict[str, Review]:
@@ -60,18 +94,12 @@ def latest_reviews(reviews: list[Review]) -> dict[str, Review]:
     return {role: latest[role] for role in ROLES if role in latest}
 
 
-def changed_finding_ids(reviews: list[Review]) -> set[str]:
-    """IDs that are new or different in the newest revision of each reviewer."""
+def changed_finding_ids(reviews: list[Review], since: int) -> set[str]:
+    """IDs that are new or different in reviews added after position `since`."""
     changed: set[str] = set()
-    for role, newest in latest_reviews(reviews).items():
-        if newest.round == 0:
-            continue
-        before = {
-            f.id: f
-            for r in reviews
-            if r.role == role and r.round == newest.round - 1
-            for f in r.findings
-        }
+    for newest in reviews[since:]:
+        earlier = [r for r in reviews[:since] if r.role == newest.role]
+        before = {f.id: f for f in earlier[-1].findings} if earlier else {}
         changed |= {f.id for f in newest.findings if before.get(f.id) != f}
     return changed
 
@@ -88,7 +116,7 @@ def open_blocking(critiques) -> list[Challenge]:
 def accept_challenges(draft: CritiqueDraft, reviews, critiques) -> list[Challenge]:
     """Drop challenges that point nowhere, then assign IDs."""
     latest = latest_reviews(reviews)
-    changed = changed_finding_ids(reviews)
+    changed = changed_finding_ids(reviews, critiques[-1].reviews_seen if critiques else 0)
     first_pass = not critiques
     start = len(all_challenges(critiques))
     accepted: list[Challenge] = []

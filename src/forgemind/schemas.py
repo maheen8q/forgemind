@@ -100,6 +100,7 @@ class Critique(BaseModel):
     resolutions: list[Resolution] = []
     new_challenges: list[Challenge] = []
     failed: bool = False
+    reviews_seen: int = 0  # length of the review list the critic looked at
 
 
 class Response(BaseModel):

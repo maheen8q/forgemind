@@ -51,12 +51,14 @@ def ask(model, schema, system: str, user: str):
 def material(state) -> str:
     team = state["team"]
     problem = state.get("problem")
-    checks = [logic.check_capacity(c) for c in problem.capacity_claims] if problem else []
+    source = f"{state['proposal']}\n{state.get('context') or ''}"
+    claims = problem.capacity_claims if problem else []
+    checks = [e.detail for e in logic.computed_evidence(claims, source)]
     computed = ""
     if checks:
         computed = (
             "\nCapacity figures computed by code. Use these numbers; dispute them only "
-            "if an input or the no-batching assumption is wrong:\n" + "\n".join(checks)
+            "if an input or the no-batching assumption is wrong, or a WARNING is shown:\n" + "\n".join(checks)
         )
     return (
         f"<proposal>\n{state['proposal']}\n</proposal>\n"
@@ -128,6 +130,7 @@ def make_critic(model):
                 Critique(
                     resolutions=[r for r in draft.resolutions if r.challenge_id in open_ids],
                     new_challenges=logic.accept_challenges(draft, state["reviews"], critiques),
+                    reviews_seen=len(state["reviews"]),
                 )
             ]
         }

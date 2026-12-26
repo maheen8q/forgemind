@@ -13,7 +13,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.runnables import RunnableLambda
 
-from . import logic, nodes, record, render
+from . import logic, memory, nodes, record, render
 from .graph import build_graph, initial_state
 from .schemas import TeamContext
 
@@ -39,6 +39,7 @@ def main():
     parser.add_argument("--skills", default="", help="comma separated")
     parser.add_argument("--mode", choices=["baseline", "panel", "critic"], default="critic")
     parser.add_argument("--project", help="name to group runs by (default: file name)")
+    parser.add_argument("--no-memory", action="store_true", help="ignore project memory")
     args = parser.parse_args()
 
     load_dotenv()
@@ -58,9 +59,15 @@ def main():
         productive_hours_per_person=args.hours,
         skills=[s.strip() for s in args.skills.split(",") if s.strip()],
     )
-    state = initial_state(
-        read_text(args.proposal), team, read_text(args.context) if args.context else ""
-    )
+    project = args.project or Path(args.proposal).stem
+    proposal = read_text(args.proposal)
+    context = read_text(args.context) if args.context else ""
+    if not args.no_memory:
+        recalled = memory.Store(memory.default_path()).relevant(proposal, project)
+        if recalled:
+            print(f"  memory: {', '.join(f'M{e.id}' for e in recalled)}")
+            context = f"{context}\n\n{memory.context_block(recalled)}".strip()
+    state = initial_state(proposal, team, context)
 
     usage = UsageMetadataCallbackHandler()
     config = {
@@ -81,7 +88,9 @@ def main():
             latest = logic.latest_reviews(result["reviews"])
             findings = [f for r in latest.values() for f in r.findings]
             report = result["report"]
-            checks = logic.computed_evidence(result["problem"].capacity_claims)
+            checks = logic.computed_evidence(
+                result["problem"].capacity_claims, f"{state['proposal']}\n{state['context']}"
+            )
     except Exception as exc:
         sys.exit(f"\nRun failed: {type(exc).__name__}: {exc}\nCheck your key, model name and network.")
 
@@ -92,7 +101,7 @@ def main():
         models["critic"] = critic_name
     run = record.build(
         state, result, findings, report,
-        project=args.project or Path(args.proposal).stem,
+        project=project,
         mode=args.mode, models=models, checks=checks, tokens=tokens, seconds=seconds,
     )
     used_critic = f" critic_model={critic_name}" if args.mode == "critic" else ""

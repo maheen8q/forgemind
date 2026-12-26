@@ -14,6 +14,7 @@ from forgemind.schemas import (
     ProblemDefinition,
     Resolution,
     Response,
+    Review,
     ReviewDraft,
     RevisionDraft,
     SynthesisDraft,
@@ -216,3 +217,27 @@ def test_run_record_round_trips(tmp_path):
     assert loaded.proposal == "A flood routing app."
     assert len(loaded.reviews) == 4  # original three plus one revision
     assert loaded.challenges[0].id == "c1"
+
+
+def test_blank_or_tiny_quotes_are_not_verified():
+    assert not logic.quote_found("   ", "a flood routing app")
+    assert not logic.quote_found("a", "a flood routing app")
+
+
+def test_computation_on_invented_inputs_is_not_verified():
+    claim = CapacityClaim(what="k", workers=3, minutes_per_job=3, window_minutes=20, demand=200)
+    good = logic.capacity_evidence(claim, "Three cooks, 3 minutes each, a 20-minute break, 200 orders.")
+    bad = logic.capacity_evidence(claim, "Some cooks serve 200 orders.")
+    assert good.verified
+    assert not bad.verified and "workers=3" in bad.detail
+
+
+def test_later_rounds_only_see_what_was_just_revised():
+    def review(role, rnd, title):
+        finding = logic.make_finding(draft(title), f"{role}-01", "x")
+        return Review(role=role, round=rnd, status="ok", findings=[finding])
+
+    history = [review("technical", 0, "a"), review("product", 0, "a"),
+               review("technical", 1, "b"), review("product", 1, "b"),
+               review("product", 2, "c")]
+    assert logic.changed_finding_ids(history, since=4) == {"product-01"}
