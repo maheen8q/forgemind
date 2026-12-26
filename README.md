@@ -21,7 +21,7 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Run records (JSON + Markdown) | 1 | Written, never read back |
 | Research: web and papers | 2 | arXiv and OpenAlex run live 27 Dec. Web search (Tavily) not yet run live |
 | Citation checking | 2 | Code checks the quote is in the named source; a second model call judges support. Ran live; no claim has been checked by hand yet |
-| Repository intelligence | 5 | |
+| Repository intelligence | 2 | Clone, Python symbol index, search and read loop, checked `file:line`. Cloning tried on a real repository; no live model run yet. No imports map, issues or pull requests |
 | Engineering planning and execution | 5 | |
 | Persistent memory | 1 | SQLite, approval, project isolation tested across processes. One live run (27 Dec) applied a saved decision and cited it |
 | Mentor mode | 5 | |
@@ -33,6 +33,7 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 ## Known weaknesses
 
 - First live research runs gave only 1–2 claims from 10 paper sources. Cause not yet known.
+- Repository exploration: symbols are Python only; other files are text search. A checked citation proves the line exists, not that the explanation is right.
 - Memory's live test was one obvious conflict. Not yet tested: a subtle conflict, or whether an unrelated entry gets forced into a report.
 - In that test all three reviewers reported the same single point: 5 model calls for one finding.
 - Memory in research only shapes the search queries, not claim extraction.
@@ -55,7 +56,8 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 ```mermaid
 flowchart LR
     CLI1[forgemind.cli] --> I[intake] --> T[technical] & F[feasibility] & P[product] --> C[critic / revise] --> S[synthesis] --> R[(runs/)]
-    M[(memory)] --> CLI1 & CLI2
+    M[(memory)] --> CLI1 & CLI2 & CLI3
+    CLI3[forgemind.repo] --> IX[clone + index] --> X[explore loop] --> AN[answer] --> CK[check citations] --> R
     CLI2[forgemind.research] --> PL[plan] --> Q[parallel search, no LLM] --> G[gather] --> E[extract claims] --> J[judge support] --> R
 ```
 
@@ -67,11 +69,11 @@ flowchart TD
     API --> WF
     subgraph WF[Workflows: one LangGraph graph each]
         direction LR
-        W1[Scrutiny ★] ~~~ W2[Research ★] ~~~ W3[Repository] ~~~ W4[Plan and execute] ~~~ W5[Mentor] ~~~ W6[Hackathon / OSS]
+        W1[Scrutiny ★] ~~~ W2[Research ★] ~~~ W3[Repository ★] ~~~ W4[Plan and execute] ~~~ W5[Mentor] ~~~ W6[Hackathon / OSS]
     end
     WF --> CORE[Core: typed contracts ★ · evidence ★ · model access · budgets]
     CORE --> DET[Deterministic checks ★]
-    CORE --> TOOLS[Tools: web ★ · papers ★ · Git · code index · Docker test runner]
+    CORE --> TOOLS[Tools: web ★ · papers ★ · Git ★ · code index ★ · Docker test runner]
     CORE --> MEM[(SQLite: memory ★ · tasks)]
     CORE --> EVAL[Eval suite · run records ★]
 ```
@@ -138,11 +140,12 @@ Each day ends with tests passing, one live run, and this file updated. A milesto
 - **Deliverable:** `python -m forgemind.memory`
 - **Risk:** irrelevant entries polluting prompts
 
-### 29 Dec: repository intelligence
+### 29 Dec: repository intelligence (first version 27 Dec, live check open)
 - **Files:** new `repo/`
 - **Depends on:** shared claim checking
 - **Tasks:** clone, file map, symbol and import index, search, question and issue investigation with `file:line` citations
-- **Accept:** on a real repository and a real closed issue, names the files its fix touched; every citation exists
+- **Accept:** on `jruere/multiprocessing-logging` before fix #58, cites the faulty `except` clause in `_receive`; every citation exists. (It has one source file, so naming files alone would prove nothing)
+- **Still to build after this:** imports and dependency map, reading issues and pull requests from GitHub
 - **Tests:** fixture repository, path escape, symlinks, huge and binary files
 - **Deliverable:** `python -m forgemind.repo <url> "question"`
 - **Risk:** large repositories exceed context or quota
@@ -212,6 +215,9 @@ The tests need no key.
 .\.venv\Scripts\python.exe -m forgemind.memory propose runs\<run>.json   # then: approve <ids>
 .\.venv\Scripts\python.exe -m forgemind.memory list --history
 
+# repository (read-only; 2 to 5 model calls)
+.\.venv\Scripts\python.exe -m forgemind.repo https://github.com/jruere/multiprocessing-logging "On newer Python versions the receiver thread no longer exits cleanly when its queue is closed. Which lines are responsible, and why?" --ref 3449c4e785bb61c99111c05e69c2dba0c2ab6cd1
+
 # scrutiny
 .\.venv\Scripts\python.exe -m forgemind.cli proposal.pdf --members 3 --hours 12 --mode panel
 ```
@@ -230,6 +236,8 @@ The tests need no key.
 Scrutiny: `schemas.py` → `state.py` → `graph.py` (fan-out, fan-in, `Send`) → `nodes.py` (model calls) → `logic.py` (no LLM).
 
 Memory: `memory/store.py` (no LLM).
+
+Repository: `repo/source.py` (no LLM) → `repo/graph.py` (a LangGraph loop: the conditional edge either returns to `explore` or moves to `answer`).
 
 Research: `research/graph.py` → `search.py` (no LLM) → `verify.py` (no LLM) → `report.py`.
 

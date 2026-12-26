@@ -8,3 +8,5 @@ runs/
 forgemind.db
 # Your proposals and answer keys may be private.
 evals/cases/*/proposal.*
+# Cloned repositories
+.forgemind/
