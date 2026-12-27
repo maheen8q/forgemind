@@ -22,7 +22,7 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Research: web and papers | 2 | arXiv and OpenAlex run live 27 Dec. Web search (Tavily) not yet run live |
 | Citation checking | 2 | Code checks the quote is in the named source; a second model call judges support. Ran live; no claim has been checked by hand yet |
 | Repository intelligence | 2 | Clone, Python symbol index, search and read loop, checked `file:line`. Cloning tried on a real repository; no live model run yet. No imports map, issues or pull requests |
-| Engineering planning and execution | 2 | Goal to ordered tasks; pytest in Docker with no network; one-step fix, tried on a copy and applied only after `yes`. Python only. Not run with a live model or on Docker Desktop |
+| Engineering planning and execution | 2 | Goal to ordered tasks; pytest in Docker with no network; fix with one retry, tried on a copy and applied only after `yes`. Python only. Sandbox tested with Docker inside WSL, not Docker Desktop. First live run on the demo bug passed on the retry, after the tests rejected the first kind of fix; `apply` not yet run live |
 | Persistent memory | 1 | SQLite, approval, project isolation tested across processes. One live run (27 Dec) applied a saved decision and cited it |
 | Mentor mode | 5 | |
 | Rulebook or brief check (any event or project) | 2 | Extracts rules, deadlines, judging points; checks an idea; code verifies quotes, adds points and lists missed rule sentences. No live model run yet |

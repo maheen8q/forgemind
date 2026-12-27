@@ -43,7 +43,7 @@ def main(argv=None):
     status.add_argument("value", choices=STATUSES)
     sub.add_parser("build-sandbox", help="once; needs Docker running")
     sub.add_parser("test").add_argument("folder", type=Path)
-    sub.add_parser("fix", help="propose a fix (1 model call)").add_argument("folder", type=Path)
+    sub.add_parser("fix", help="propose a fix (1 or 2 model calls)").add_argument("folder", type=Path)
     sub.add_parser("apply").add_argument("proposal", type=Path)
     args = parser.parse_args(argv)
 
@@ -82,6 +82,8 @@ def main(argv=None):
             print("tests with this fix:", "PASS" if proposal.after.passed else "STILL FAILING")
             if proposal.after.passed:
                 print(f"nothing changed yet. To apply: python -m forgemind.execution apply {out}")
+            else:
+                print(f"\n{proposal.after.output}\nnothing changed, and this fix cannot be applied")
         else:
             proposal = fix.Proposal.model_validate_json(args.proposal.read_text(encoding="utf-8"))
             print(f"in {proposal.root}:\n\n{proposal.diff}")

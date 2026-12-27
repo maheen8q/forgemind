@@ -105,6 +105,44 @@ def test_failing_or_stale_proposals_are_not_applied(project):
         fix.apply(good)
 
 
+def replies(*attempts):
+    """A model that gives these edits in turn and keeps what it was shown."""
+    seen, queue = [], list(attempts)
+
+    class Model:
+        def with_structured_output(self, schema):
+            def answer(messages):
+                seen.append(messages[1][1])
+                return fix.FixDraft(diagnosis="d", edits=queue.pop(0))
+
+            return RunnableLambda(answer)
+
+    return Model(), seen
+
+
+WRONG = fix.Edit(path="capacity.py", old="math.ceil(", new="math.floor(")
+
+
+def test_a_failed_fix_gets_one_retry_that_sees_why(project):
+    model, seen = replies([WRONG], [GOOD])
+    proposal = fix.propose_fix(model, project, local_runner)
+    assert proposal.after.passed and len(seen) == 2
+    assert "+    return math.floor(" in seen[1] and "assert 20 == 18" in seen[1]
+    assert "math.floor" not in proposal.diff  # built from the original, not stacked
+
+
+def test_retries_are_bounded(project):
+    model, seen = replies([WRONG], [WRONG], [GOOD])
+    assert not fix.propose_fix(model, project, local_runner).after.passed
+    assert len(seen) == 2
+
+
+def test_an_unusable_retry_keeps_the_tested_attempt(project):
+    model, _ = replies([WRONG], [fix.Edit(path="test_capacity.py", old="18", new="20")])
+    proposal = fix.propose_fix(model, project, local_runner)
+    assert not proposal.after.passed and "math.floor" in proposal.diff
+
+
 def test_apply_needs_the_word_yes(project, tmp_path, monkeypatch, capsys):
     proposal = fix.propose_fix(fixer([GOOD]), project, local_runner)
     saved = tmp_path / "p.json"

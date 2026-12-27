@@ -14,6 +14,7 @@ from .sandbox import TestRun, copy_project
 
 log = logging.getLogger("forgemind")
 MAX_SOURCE_CHARS = 40_000
+MAX_ATTEMPTS = 2  # one model call each
 
 
 class Edit(BaseModel):
@@ -102,15 +103,37 @@ def material(root: Path, output: str) -> str:
 
 
 def propose_fix(model, root: Path, run_tests) -> Proposal | None:
-    """None if the tests already pass. Your files are not touched."""
+    """None if the tests already pass. Your files are not touched.
+
+    A fix that fails is shown to the model once, with its test output, for another try.
+    The returned proposal may still be failing: check `after.passed`.
+    """
     root = root.resolve()
     log.info("run tests")
     before = run_tests(root)
     if before.passed:
         return None
-    log.info("diagnose")
-    draft = ask(model, FixDraft, PROMPT, material(root, before.output))
-    changes = patched(root, draft.edits)
+    proposal, output = None, before.output
+    for attempt in range(MAX_ATTEMPTS):
+        log.info("diagnose" if attempt == 0 else "that fix failed the tests; try once more")
+        try:
+            draft = ask(model, FixDraft, PROMPT, material(root, output))
+            changes = patched(root, draft.edits)
+        except ValueError:
+            if proposal is None:
+                raise
+            break  # the retry was unusable: report the tested attempt
+        proposal = _try(root, draft, changes, before, run_tests)
+        if proposal.after.passed:
+            break
+        output = (f"{before.output}\n\nA previous fix was tried and the tests still failed.\n"
+                  f"Rejected diff:\n{proposal.diff}\nTest output with it:\n"
+                  f"{proposal.after.output}\n\nWrite your edits against the original files below.")
+    return proposal
+
+
+def _try(root: Path, draft: FixDraft, changes, before: TestRun, run_tests) -> Proposal:
+    """Run the tests on a copy with these changes."""
     log.info("try the fix on a copy")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         copy_project(root, Path(temp))
