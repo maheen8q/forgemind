@@ -1,235 +1,214 @@
 # ForgeMind
 
-A personal multi-agent **engineering intelligence and execution system** that also teaches.
-It should research, analyse, argue with itself, work inside real repositories, remember
-what was decided, and make its owner a stronger engineer.
+A personal multi-agent **engineering intelligence and execution companion** that helps you investigate, reason, plan, build, debug, verify, contribute, and learn.
 
-It is not only a proposal checker. Proposal scrutiny is the first workflow.
+Hackathon orchestration is the flagship loop, and every underlying workflow (`scrutiny`, `research`, `repository`, `rulebook`, `plan`, `fix`, `mentor`, `opensource`) also runs independently through both the CLI and the local web workspace.
 
-**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 · **Next hard date:** 1 January 2027
+**Last updated:** 27 Dec 2026 · **Target:** working release on 31 Dec 2026 · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
 
 ## Status
 
-Levels: **1** implemented and tested · **2** implemented, not adequately tested · **3** partial · **4** stubbed · **5** not implemented. "Tested" means automated tests with a fake model, unless a live run is mentioned.
+Levels: **1** implemented and tested · **2** implemented, not adequately tested live · **3** partial · **4** stubbed · **5** not implemented. "Tested" means automated tests with fake models/HTTP unless a live run is explicitly noted.
 
 | Capability | Level | What is really there |
 | --- | --- | --- |
-| Proposal scrutiny (first workflow) | 1 | Intake, three parallel reviewers, synthesis. Live runs on two small cases |
-| Critic and revision loop | 2 | Logic tested. Has never triggered a revision on a real run, so its value is unproven |
-| Specialist independence | 3 | Three prompts on one model. No separate tools, no cross-examination between specialists |
-| Deterministic verification | 3 | Hours, one capacity formula, quote matching. Capacity inputs are extracted by the model and only checked for presence |
-| Run records (JSON + Markdown) | 1 | Written, never read back |
-| Research: web and papers | 2 | Exact reject reasons (`bad_source_id`, `too_short`, `quote_not_found`), `YieldStats`, `## Yield` report section, neutralized context. arXiv and OpenAlex run live 27 Dec; Tavily not yet run live |
-| Citation checking | 2 | Code checks the quote is in the named source; a second model call judges support. Ran live; no claim has been checked by hand yet |
-| Repository intelligence | 2 | Clone, Python symbol index, search and read loop, checked `file:line`. Cloning tried on a real repository; no live model run yet. No imports map, issues or pull requests |
-| Engineering planning and execution | 2 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks; `fix` is a recorded LangGraph workflow with `diff_hash` verification and `apply <run_id>`; hash-keyed Python sandbox image build from validated `requirements.txt` (`--only-binary=:all:`, explicit `yes`, `--network none` at test time). Python only; live Docker Desktop test still pending |
-| Persistent memory | 1 | SQLite, approval, project isolation tested across processes. One live run (27 Dec) applied a saved decision and cited it |
-| Mentor mode | 2 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answer/explanation/rubric; zero web search; XML tag neutralization. Tested with fake models |
-| Rulebook or brief check (any event or project) | 2 | Extracts rules, deadlines, judging points; checks an idea; code verifies quotes, adds points and lists missed rule sentences. No live model run yet |
-| Open-source workflow | 2 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` URL parser & GET fetcher, verified `file:line`+quote citations, prompt-injection neutralization, zero write-back calls. Tested with fake HTTP/models |
-| Run service and API | 1 | 8 registered workflows with `read_only`/`requires_approval` flags, typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), Hackathon Sessions API, Tasks API (enforces dependency order), allow-listed Fix Approval API (single-use code printed to server terminal only + `diff_hash`). Local only; one live scrutiny run succeeded (27 Dec) |
-| Web interface | 2 | Plain-CSS light/dark React+Vite UI (`web/src/`, built cleanly with `tsc --noEmit && vite build`, 0 npm vulnerabilities) covering New Run, Run View (typed SSE, model calls, yield stats, safe markdown), Hackathon Session, Tasks, Fix Approval, Mentor, OpenSource, and Memory. No automated browser UI tests yet |
-| Evaluation | 2 | Paced sequential `evals/runner.py` (configurable delay, JSON reports under `runs/evals/`, never reads `expected.md`) plus offline end-to-end `tests/test_integration.py` covering the full connected loop |
-| Observability | 2 | Typed step/tool/error events (`kind`, `duration_ms`, `payload`, `is_error`), per-step `model_calls` (including `fix`, `mentor`, `opensource`), run history, token and time counts |
+| Proposal scrutiny | 1 | Intake, three parallel reviewers (`technical`, `feasibility`, `product`), synthesis. Live runs completed on small cases |
+| Critic and revision loop | 2 | Logic tested; has not yet triggered a revision on a real run |
+| Specialist independence | 3 | Three prompts on one model; no separate tools or cross-examination between specialists |
+| Deterministic verification | 3 | Hours, one capacity formula, quote matching. Capacity inputs are extracted by the model and checked for presence |
+| Run records (JSON + Markdown) | 1 | Stored in SQLite and `runs/`, read back by the API, Hackathon sessions, memory proposals, and mentor stage 2 |
+| Research: web and papers | 2 | Exact reject reasons (`bad_source_id`, `too_short`, `quote_not_found`), `YieldStats`, `## Yield` report section, neutralized context. arXiv and OpenAlex run live (27 Dec); Tavily not yet run live |
+| Citation checking | 2 | Code verifies quotes against the named source; a second model call judges support. Ran live; claims not yet audited by hand |
+| Repository intelligence | 2 | Shallow clone, Python symbol index (`ast`), search-and-read loop, checked `file:line` citations. Cloning tested on a real repo; no live model run yet |
+| Engineering planning & execution | 2 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks; `fix` workflow with `diff_hash` verification, expanded sandbox secret exclusions, and explicit `apply <run_id>`. Live Docker Desktop test still pending |
+| Persistent memory | 1 | SQLite with project isolation, approval gate, `timeout=10`, and atomic duplicate-free `add_proposed_unique()` (`BEGIN IMMEDIATE`). One live run (27 Dec) applied and cited a saved decision |
+| Mentor mode | 2 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answers/rubrics; zero web search; XML tag neutralization |
+| Rulebook or brief check | 2 | Extracts rules, deadlines, and judging points; checks an idea; code verifies quotes and flags missed rule sentences. No live model run yet |
+| Open-source workflow | 2 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` parser and GET fetcher, safe relative-path check, minimum 6-char quote length, tight line-span & excerpt `read_ranges` citation checks, prompt-injection neutralization, zero write-back calls |
+| Hackathon session orchestration | 2 | SQLite sessions linking `rulebook`, `research`, `scrutiny`, `repository`, `plan`, and `fix` runs with failure-safe `prepare -> attach -> enqueue` rollback (zero orphaned background runs) |
+| Run service and API | 1 | 8 registered workflows with `read_only`/`requires_approval` flags, injected single-DB path (`service.store.path`), typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), temp-file-free `/api/memory/propose`, allow-listed Fix Approval API (single-use code printed server-side only + `diff_hash`). Local only; one live scrutiny run succeeded (27 Dec) |
+| Web interface | 2 | Redesigned light/dark React + Vite + TypeScript workspace (`web/src/`, `Geist` / `Geist Mono`, dark rail, split Hackathon session view, Recent Runs table) covering New Run, Run View, Hackathon Session, Tasks, Fix Approval, Mentor, Open Source, and Memory. No automated browser UI tests yet |
+| Evaluation | 2 | Paced sequential `evals/runner.py` (configurable delay, JSON reports under `runs/evals/`, never reads `expected.md`) plus offline end-to-end `tests/test_integration.py` |
+| Observability | 2 | Typed step/tool/error events (`kind`, `duration_ms`, `payload`, `is_error`), per-step `model_calls`, run history, token counts, and durations |
+
+## P0 stabilization guarantees
+
+The following correctness, security, and reliability fixes are verified on the current branch (`146 passed, 1 skipped` in `pytest -q`; `2/2` offline evals):
+
+- **Open Source citation checks:** rejects traversal/absolute paths, quotes shorter than 6 characters (`logic.MIN_QUOTE_CHARS`), quotes not anchored on the cited line (multi-line allowed only when crossing the cited line within `±1`), and lines not present in the excerpts passed to the model.
+- **Docker sandbox exclusions:** `copy_project()` skips sensitive directories case-insensitively (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, `.config`, `.docker`, `.gcloud`, `.secrets`, `secrets`, plus heavy/VCS dirs) and excludes additional credential files (`credentials*.json`, `service-account*.json`, `client_secret*.json`, `kubeconfig`, `secrets.{yaml,yml,json,toml,ini,conf,txt,env}`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `id_dsa`, `id_ecdsa`, `*.p8`, `*.jks`, `*.keystore`, `*.kdbx`, `authorized_keys`, `known_hosts`, `.env*`, `*.db`/`*.sqlite*`, keys/certs).
+- **Consistent database path:** `RunService` injects `self.store.path` into `Context.db_path`, and `recall()`, `run_plan()`, `run_mentor()`, `/api/memory`, and `/api/tasks` all use the injected database path instead of silently falling back to `memory.default_path()`.
+- **Race-free memory proposals:** `POST /api/memory/propose` parses `row["record"]` in memory via `propose_record()` (eliminating the shared `.forgemind/propose.json` temp file) and inserts deduplicated proposals inside a SQLite `BEGIN IMMEDIATE` transaction with `timeout=10`.
+- **Failure-safe session submission:** `POST /api/sessions/{session_id}/run-stage` validates and creates a queued row (`prepare`), attaches it to the session (`attach`), and only then schedules background execution (`enqueue`), rolling back on any failure so orphaned background runs cannot be created.
+- **Clean test isolation:** `tests/test_execution.py`'s `local_runner()` passes `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` and `timeout=60` (matching the isolated Docker sandbox without weakening pytest execution), and `RunService` worker pools shut down cleanly with `wait=True`.
 
 ## Known weaknesses
 
-- First live research runs gave only 1–2 claims from 10 paper sources. Cause not yet known.
-- Repository exploration: symbols are Python only; other files are text search. A checked citation proves the line exists, not that the explanation is right.
-- Memory's live test was one obvious conflict. Not yet tested: a subtle conflict, or whether an unrelated entry gets forced into a report.
-- In that test all three reviewers reported the same single point: 5 model calls for one finding.
-- Memory in research only shapes the search queries, not claim extraction.
-- Memory ranking is by keywords, and only applies above 12 entries.
-- A capacity input can appear in the text and still be assigned to the wrong field. Read the computed line.
-- Computed figures are attached to the run, not to individual findings. A finding can still state a different number.
-- "Quote found" does not mean the quote supports the claim.
-- PDF line-break hyphens and curly quotes can cause a false "NOT FOUND".
-- Rulebook check: tables and columns in other PDFs may extract badly, and scanned PDFs need OCR. Its "read these yourself" list only catches English wording such as must or prohibited. The web form takes pasted text, not files.
-- Sandbox: only the standard library and pytest are installed, so projects with other dependencies need a custom image. A fix that passes tests can still be wrong: read the diff.
-- The backup model switches on a daily quota error, or after three temporary failures (overload, per-minute limit). Tested with the Google library's error class and a made-up response body; not yet seen live.
-- After a switch, one report can mix two models; the footer lists which model answered each step (`fix`, `mentor`, and `opensource` also record model calls).
-- A quota error on every model part-way through a scrutiny loses the finished reviews (no checkpointing).
-- `baseline` gets no computed capacity figures, so comparing it with `panel` is not like for like.
-- The canteen and clinic cases and their answer keys are not in this folder, so those results cannot be reproduced.
-
-**Earlier test results** (kept as history, not reproducible from here): canteen flaws found, baseline 5/10, panel 6/10, critic 7/10; clinic 5/9, 6/9, 6/9. Panel and critic used about 7–9 times the baseline's tokens. The reviewers missed safety, unsupported-number and accessibility problems. Use `--mode panel` day to day.
+- First live research runs gave only 1–2 claims from 10 paper sources; cause not yet investigated.
+- Tavily web search, repository analysis, rulebook checking, mentor, open-source planning, and live Docker Desktop sandboxing have not yet been run end-to-end against live providers/Docker.
+- Repository symbols are Python-only (`ast`); other languages rely on text search. A verified citation confirms the line exists, not that the explanation is correct.
+- Memory ranking uses keyword matching and applies only above 12 entries; subtle cross-entry conflicts are not yet eval-tested.
+- Capacity figures are attached to the run rather than individual findings, and model-extracted inputs can still be mapped to the wrong field.
+- PDF line-break hyphens and curly quotes can cause false quote mismatches; scanned PDFs need OCR.
+- The Docker sandbox base image includes only Python stdlib + `pytest` (projects with `requirements.txt` use a validated, hash-keyed image built with `--only-binary=:all:`).
+- Quota fallback switches models automatically, so a single report can mix models (recorded in `model_calls` and the report footer). Checkpointing mid-run is not implemented yet.
+- `runs` and `session_runs` are written in separate SQLite transactions on the same database file (safe rollback on error, not a single cross-table transaction).
+- Pattern-based sandbox exclusions cannot catch arbitrary custom secret filenames (e.g., `my_prod_token.txt`); Docker's `--network none` isolation remains the primary boundary.
+- No automated browser/E2E UI test suite yet.
 
 ## Architecture
 
-### Today
-
-```mermaid
-flowchart LR
-    CLI1[forgemind.cli] --> I[intake] --> T[technical] & F[feasibility] & P[product] --> C[critic / revise] --> S[synthesis] --> R[(runs/)]
-    M[(memory)] --> CLI1 & CLI2 & CLI3
-    CLI3[forgemind.repo] --> IX[clone + index] --> X[explore loop] --> AN[answer] --> CK[check citations] --> R
-    CLI2[forgemind.research] --> PL[plan] --> Q[parallel search, no LLM] --> G[gather] --> E[extract claims] --> J[judge support] --> R
-```
-
-### Target (★ exists today)
-
 ```mermaid
 flowchart TD
-    UI[CLI ★ · web UI] --> API[FastAPI: start run, stream progress, approve]
-    API --> WF
-    subgraph WF[Workflows: one LangGraph graph each]
+    UI[CLI · React/Vite Web UI] --> API[FastAPI: 24 local routes + SSE]
+    API --> SVC[RunService: single SQLite DB path + worker pool]
+    SVC --> WF
+    subgraph WF[Workflows: 8 independent LangGraph graphs]
         direction LR
-        W1[Scrutiny ★] ~~~ W2[Research ★] ~~~ W3[Repository ★] ~~~ W4[Plan and execute] ~~~ W5[Mentor] ~~~ W6[Hackathon / OSS]
+        W1[Scrutiny] ~~~ W2[Research] ~~~ W3[Repository] ~~~ W4[Rulebook]
+        W5[Plan] ~~~ W6[Fix] ~~~ W7[Mentor] ~~~ W8[Open Source]
     end
-    WF --> CORE[Core: typed contracts ★ · evidence ★ · model access · budgets]
-    CORE --> DET[Deterministic checks ★]
-    CORE --> TOOLS[Tools: web ★ · papers ★ · Git ★ · code index ★ · Docker test runner]
-    CORE --> MEM[(SQLite: memory ★ · tasks)]
-    CORE --> EVAL[Eval suite · run records ★]
+    SES[Hackathon Sessions] --> SVC
+    WF --> CORE[Core: typed contracts · evidence · model fallback · budgets]
+    CORE --> DET[Deterministic checks: quotes · capacity · citations · diffs]
+    CORE --> TOOLS[Tools: Tavily · arXiv · OpenAlex · Git · AST index · Docker sandbox]
+    CORE --> DB[(SQLite: runs · events · memory FTS5 · tasks · sessions)]
+    DB --> FILES[(runs/*.md + *.json)]
 ```
 
-**Modules.** Each workflow is a subpackage with `schemas.py`, `graph.py` and its own entry point. Workflows share contracts, evidence and tools; they do not import each other. A workflow may read another's saved results through storage.
+**Design rules that do not change:**
+- Agent findings are claims, not facts; code marks what code verified.
+- Nothing enters long-term memory without explicit approval.
+- Reviewed files, web pages, issues, and repositories are untrusted input.
+- Changing a repository, applying a fix, committing, or opening a PR requires explicit approval.
+- No new agent, dependency, or debate round without an evaluation showing it helps.
 
-**Agents.** A specialist is a role prompt, a typed input and output, and an allowed tool list. Tools are plain Python that the graph calls; a model never gets a shell or write access. A specialist is added only when the eval shows it finds something the others miss.
+## Stack
 
-**Tool interface.** Each tool returns typed data or raises a typed error, and its calls are recorded in the run. Search providers already work this way (`search(query) -> list[Hit]`). MCP can wrap the same functions later.
-
-**Memory** (four kinds, kept apart):
-
-| Kind | Stored as | Written when |
+| Choice | Why | Notes |
 | --- | --- | --- |
-| Profile and preferences | SQLite rows | You approve a proposed entry |
-| Project knowledge: decisions, problems, lessons, milestones | SQLite rows with project, source run, date, superseded-by | You approve |
-| Session history | Run records (JSON) | Every run |
-| Working state | LangGraph state | Discarded, or checkpointed for resume |
-
-Retrieval is filtered by project first, then ranked with SQLite full-text search. Embeddings are added only if a retrieval test fails without them.
-
-**Repository intelligence.** Shallow clone into a sandbox folder; file map; Python `ast` (tree-sitter for other languages) for symbols and imports; text search; the model reads chosen line ranges and cites `file:line`, which code checks. Read-only. GitHub API for issues and pull requests.
-
-**Execution.** Tasks with dependencies stored in SQLite. Tests run on a copy inside Docker with no network, a non-root user and limits on time and memory. Changes are proposed as diffs and applied only after you approve.
-
-**Evaluation and observability.** Cases with expected results under `evals/`; a runner that records pass rate, tokens, seconds and failures per case; run records as the trace. LangSmith is optional.
-
-## Stack (checked 27 Dec 2026)
-
-| Choice | Why | Cost |
-| --- | --- | --- |
-| Python 3.13/3.14, LangGraph 1.3, Pydantic 2.14 | Already works; tests pass on both | None |
-| LangChain only for `init_chat_model` | Swap providers without code changes | One dependency |
-| Gemini `gemini-3.8-flash` | Has a free tier | Daily limits; check yours in AI Studio |
-| Tavily, arXiv, OpenAlex | Search grounding is not on Gemini's free tier. Tavily gives 1,000 free credits a month | Tavily key; arXiv allows one request per 3 s |
-| SQLite (FTS5) | One user, no server, works on Windows | Not for multi-user. Postgres + pgvector only if that changes |
-| Docker for running tests | Real isolation from the host | Docker Desktop must be running |
-| FastAPI + React/TypeScript (Vite), thin | A usable interface | Second toolchain (Node) |
-| Not adding: Redis, task queues, microservices, a vector database | No requirement needs them yet | |
-
-## Rules that do not change
-
-- Agent findings are claims, not facts. Code marks what code verified.
-- Nothing enters long-term memory without your approval.
-- Reviewed files, web pages and repositories are untrusted input.
-- Changing a repository, committing or opening a pull request needs your approval.
-- No new agent or debate round without a test showing it helps.
-
-## Plan to 1 January
-
-Daily milestones, acceptance criteria and risks are in [docs/PLAN.md](docs/PLAN.md).
-
-Proposed to leave until after 1 Jan (not yet agreed): autonomous multi-file code changes;
-posting to GitHub; full-text PDF paper parsing; embeddings and reranking; MCP; cloud
-deployment; running non-Python test suites; open-ended debate between specialists.
+| Python 3.13/3.14 (`>=3.11`), LangGraph `>=1.3,<2`, Pydantic `>=2.12` | Core orchestration and typed contracts | Zero extra framework lock-in |
+| LangChain (`init_chat_model`) | Swap model providers without rewriting workflows | Optional `.[groq]` extra available |
+| Gemini `gemini-3.8-flash` | Default model with free tier | Daily quotas apply; configurable backup chain |
+| Tavily, arXiv, OpenAlex | Web and paper search | arXiv/OpenAlex work without a Tavily key |
+| SQLite (FTS5) | Single-user local DB on Windows (`forgemind.db`) | Stores runs, events, memory, tasks, and sessions |
+| Docker | Isolated `--network none`, read-only test execution | Docker Desktop or WSL Docker |
+| FastAPI + React/TypeScript (Vite) | Thin local API + prebuilt web workspace | Node only needed to modify `web/` |
 
 ## Setup (Windows PowerShell)
 
-Run these inside this folder. No need to activate the virtual environment.
+Run inside `C:\Users\Hack3r\forgemind`:
 
 ```powershell
 python3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe -m pytest -q
-Copy-Item .env.example .env   # first time only: this overwrites .env
+Copy-Item .env.example .env   # first time only
 notepad .env
 ```
 
-| Key in `.env` | Needed for | Get it |
+| Environment variable | Needed for | Notes |
 | --- | --- | --- |
-| `GOOGLE_API_KEY` | every model call | https://aistudio.google.com/apikey |
-| `TAVILY_API_KEY` | web search (papers work without it) | https://app.tavily.com |
-| `OPENALEX_API_KEY` | optional, larger paper-search allowance | https://openalex.org/settings/api |
+| `GOOGLE_API_KEY` | Every model call | https://aistudio.google.com/apikey |
+| `FORGEMIND_MODEL` | Default model | Default: `google_genai:gemini-3.8-flash` |
+| `FORGEMIND_CRITIC_MODEL` | Optional critic override | Defaults to `FORGEMIND_MODEL` |
+| `FORGEMIND_BACKUP_MODEL` | Quota/error fallback order | Comma list, or `none` to disable |
+| `FORGEMIND_CONCURRENCY` | Max parallel model calls | Default `3`; set to `1` if rate-limited |
+| `FORGEMIND_MEMORY` | Custom SQLite DB path | Default: `forgemind.db` |
+| `FORGEMIND_ALLOWED_FOLDERS` | Browser fix approval allowlist | Disabled unless set (comma/semicolon separated) |
+| `FORGEMIND_DOCKER_WSL` | Docker inside WSL | e.g., `Ubuntu` |
+| `TAVILY_API_KEY` | Web search in research | Papers work without it |
+| `OPENALEX_API_KEY` | Optional higher paper quota | https://openalex.org/settings/api |
 
-The tests need no key.
+Tests require no API keys.
 
 ## Run
 
 ```powershell
-# web interface: then open http://127.0.0.1:8000 (this computer only; there is no login)
+# Web workspace (http://127.0.0.1:8000 — local only, no login)
 .\.venv\Scripts\python.exe -m forgemind.api
 
-# research: test the search keys first (uses no model quota)
+# Research (check search keys first without spending model quota)
 .\.venv\Scripts\python.exe -m forgemind.research "hybrid retrieval" --check-search
 .\.venv\Scripts\python.exe -m forgemind.research "When does hybrid retrieval beat pure vector search?"
 
-# memory (no model calls)
+# Memory (no model calls)
 .\.venv\Scripts\python.exe -m forgemind.memory add "We use SQLite only" --kind decision --project forgemind
 .\.venv\Scripts\python.exe -m forgemind.memory recall "database" --project forgemind
 .\.venv\Scripts\python.exe -m forgemind.memory propose runs\<run>.json   # then: approve <ids>
 .\.venv\Scripts\python.exe -m forgemind.memory list --history
 
-# repository (read-only; 2 to 5 model calls)
-.\.venv\Scripts\python.exe -m forgemind.repo https://github.com/jruere/multiprocessing-logging "On newer Python versions the receiver thread no longer exits cleanly when its queue is closed. Which lines are responsible, and why?" --ref 3449c4e785bb61c99111c05e69c2dba0c2ab6cd1
+# Repository analysis (read-only)
+.\.venv\Scripts\python.exe -m forgemind.repo https://github.com/jruere/multiprocessing-logging "Which lines handle receiver thread shutdown?"
 
-# rulebook or project brief (1 model call, 2 with --idea)
+# Rulebook or brief check
 .\.venv\Scripts\python.exe -m forgemind.rulebook rules.pdf --idea idea.md --project my-event
 
-# tasks, sandboxed tests and approved fixes (needs Docker Desktop, or Docker in WSL:
-# `sudo apt-get install -y docker.io` in Ubuntu, then FORGEMIND_DOCKER_WSL=Ubuntu in .env)
+# Planning, sandboxed tests, and approved fixes (Docker required)
 .\.venv\Scripts\python.exe -m forgemind.execution plan "Add CSV export with tests" --project demo
 .\.venv\Scripts\python.exe -m forgemind.execution build-sandbox   # once
 .\.venv\Scripts\python.exe -m forgemind.execution test evals\demo_bug
 .\.venv\Scripts\python.exe -m forgemind.execution fix evals\demo_bug    # then: apply <run_id>
-# Browser fix approval is disabled unless FORGEMIND_ALLOWED_FOLDERS is set (comma/semicolon separated).
 
-# scrutiny
+# Proposal scrutiny
 .\.venv\Scripts\python.exe -m forgemind.cli proposal.pdf --members 3 --hours 12 --mode panel
 
-# hackathon session (connects rulebook, research, scrutiny, repository, plan, fix).
+# Hackathon session orchestrator
 .\.venv\Scripts\python.exe -m forgemind.hackathon --help
 
-# mentor (two-stage: pose a question first, then assess your answer).
+# Mentor (two-stage: question first, feedback after your answer)
 .\.venv\Scripts\python.exe -m forgemind.mentor "Docker sandbox isolation"
 
-# open-source issue plan (strictly read-only).
+# Open-source issue plan (strictly read-only)
 .\.venv\Scripts\python.exe -m forgemind.opensource https://github.com/owner/repo/issues/123
 
-# evaluation runner (offline smoke test, or paced live runs; never reads expected.md).
-.\.venv\Scripts\python.exe evals\runner.py --offline
+# Evaluation runner (never reads expected.md)
+.\.venv\Scripts\python.exe evals\runner.py --offline --no-write
 ```
 
-| Command | Model calls, before retries |
+| Workflow / mode | Typical model calls (before retries) |
 | --- | --- |
-| research | 3 |
-| rulebook | 1, or 2 with an idea |
-| repository | 3 to 6 |
-| scrutiny `baseline` | 1 |
-| scrutiny `panel` | 5 |
-| scrutiny `critic` (default) | 6 when clean, 14 at most |
+| `research` | 3 |
+| `rulebook` | 1 (2 with `--idea`) |
+| `repository` | 3 to 6 |
+| `scrutiny` (`baseline` / `panel` / `critic`) | 1 / 5 / 6–14 |
+| `opensource` | 2 |
 
-When a model's daily quota is used up, or it keeps failing with a temporary error, the next one in `FORGEMIND_BACKUP_MODEL` takes over (default: 3.5 Flash Lite, then 3.8 Flash), and the report footer names what answered.
+Memory lives in `forgemind.db` (private, ignored by Git). Run records in `runs/` include inputs and retrieved text—treat them as private.
 
-`--context file` adds background. `--project name` groups runs and selects that project's memory (scrutiny defaults to the file name; `--no-memory` turns it off for scrutiny, useful when comparing modes). Memory lives in `forgemind.db`, which is private and ignored by Git; approved entries are sent to the model. Each run writes `.md` and `.json` to `runs/`, including the full input and retrieved text, so treat `runs/` as private. Free API tiers may use your inputs to improve products; your search queries also go to Tavily, arXiv and OpenAlex.
+## Local API
 
-The interface is prebuilt, so running it needs no Node. To change it: `cd web`, `npm install`,
-`npm run build`.
+All routes bind to localhost only and enforce Host/Origin/Content-Type guards. Browser fix approval additionally requires `FORGEMIND_ALLOWED_FOLDERS`, exact `diff_hash`, and a single-use code printed only to the server terminal.
+
+- **Workflows & runs:** `GET /api/workflows`, `POST /api/runs`, `GET /api/runs`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/report`, `GET /api/runs/{run_id}/events` (SSE)
+- **Memory:** `GET /api/memory`, `POST /api/memory`, `POST /api/memory/propose`, `POST /api/memory/{entry_id}/approve`, `DELETE /api/memory/{entry_id}`
+- **Tasks:** `GET /api/tasks/projects`, `GET /api/tasks`, `PATCH /api/tasks/{task_id}`
+- **Fixes:** `GET /api/fixes/allowed-folders`, `GET /api/fixes`, `POST /api/fixes/propose`, `POST /api/fixes/{run_id}/request-code`, `POST /api/fixes/{run_id}/apply`
+- **Hackathon sessions:** `GET /api/sessions`, `POST /api/sessions`, `GET /api/sessions/{session_id}`, `POST /api/sessions/{session_id}/attach`, `POST /api/sessions/{session_id}/run-stage`
+
+## Web UI development
+
+The interface is prebuilt into `src/forgemind/api/static/`, so running ForgeMind needs no Node.js. To edit and rebuild:
+
+```powershell
+cd web
+npm install
+npm run build
+```
 
 ## Reading the code
 
-Start here: `core/workflows.py` (what can run) → `core/context.py` (what a run is given) →
-`core/runs.py` (how it is recorded) → `api/app.py` (HTTP, no logic).
+Start with `core/workflows.py` (registry) → `core/context.py` (inputs & DB path) → `core/runs.py` (SQLite persistence & execution) → `api/app.py` (HTTP/SSE routes).
 
-Scrutiny: `schemas.py` → `state.py` → `graph.py` (fan-out, fan-in, `Send`) → `nodes.py` (model calls) → `logic.py` (no LLM).
+- **Scrutiny:** `schemas.py` → `state.py` → `graph.py` → `nodes.py` → `logic.py`
+- **Research:** `research/graph.py` → `search.py` → `verify.py` → `report.py`
+- **Repository:** `repo/source.py` → `repo/graph.py`
+- **Open source:** `opensource/issues.py` → `opensource/graph.py`
+- **Execution & fixes:** `execution/tasks.py` → `execution/sandbox.py` → `execution/fix.py`
+- **Hackathon sessions:** `hackathon/store.py` → `hackathon/graph.py`
+- **Memory:** `memory/store.py` → `memory/__main__.py`
+- **Mentor:** `mentor/schemas.py` → `mentor/graph.py`
 
-Memory: `memory/store.py` (no LLM).
+## Roadmap
 
-Repository: `repo/source.py` (no LLM) → `repo/graph.py` (a LangGraph loop: the conditional edge either returns to `explore` or moves to `answer`).
-
-Research: `research/graph.py` → `search.py` (no LLM) → `verify.py` (no LLM) → `report.py`.
-
-## How we update this file
-
-After each step: update the status table, weaknesses and plan, change the date.
+Daily milestones and risks are tracked in [docs/PLAN.md](docs/PLAN.md). Next up after merging `fix/p0-stabilization` and `feat/ui-redesign`: a live smoke pass across all workflows against real providers/Docker, followed by P1 quality and orchestration improvements.
