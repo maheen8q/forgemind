@@ -6,7 +6,7 @@ what was decided, and make its owner a stronger engineer.
 
 It is not only a proposal checker. Proposal scrutiny is the first workflow.
 
-**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 ·
+**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 · **Next hard date:** 1 January 2027
 
 ## Status
 
@@ -19,18 +19,18 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Specialist independence | 3 | Three prompts on one model. No separate tools, no cross-examination between specialists |
 | Deterministic verification | 3 | Hours, one capacity formula, quote matching. Capacity inputs are extracted by the model and only checked for presence |
 | Run records (JSON + Markdown) | 1 | Written, never read back |
-| Research: web and papers | 2 | arXiv and OpenAlex run live 27 Dec. Web search (Tavily) not yet run live |
+| Research: web and papers | 2 | Exact reject reasons (`bad_source_id`, `too_short`, `quote_not_found`), `YieldStats`, `## Yield` report section, neutralized context. arXiv and OpenAlex run live 27 Dec; Tavily not yet run live |
 | Citation checking | 2 | Code checks the quote is in the named source; a second model call judges support. Ran live; no claim has been checked by hand yet |
 | Repository intelligence | 2 | Clone, Python symbol index, search and read loop, checked `file:line`. Cloning tried on a real repository; no live model run yet. No imports map, issues or pull requests |
-| Engineering planning and execution | 2 | Goal to ordered tasks; pytest in Docker with no network; fix with one retry, tried on a copy and applied only after `yes`. Python only. Sandbox tested with Docker inside WSL, not Docker Desktop. First live run on the demo bug passed on the retry, after the tests rejected the first kind of fix; `apply` not yet run live |
+| Engineering planning and execution | 2 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks; `fix` is a recorded LangGraph workflow with `diff_hash` verification and `apply <run_id>`; hash-keyed Python sandbox image build from validated `requirements.txt` (`--only-binary=:all:`, explicit `yes`, `--network none` at test time). Python only; live Docker Desktop test still pending |
 | Persistent memory | 1 | SQLite, approval, project isolation tested across processes. One live run (27 Dec) applied a saved decision and cited it |
-| Mentor mode | 5 | |
+| Mentor mode | 2 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answer/explanation/rubric; zero web search; XML tag neutralization. Tested with fake models |
 | Rulebook or brief check (any event or project) | 2 | Extracts rules, deadlines, judging points; checks an idea; code verifies quotes, adds points and lists missed rule sentences. No live model run yet |
-| Open-source workflow | 5 | |
-| Run service and API | 1 | One history for all workflows, live step events, local only. One live scrutiny run succeeded through it (27 Dec) |
-| Web interface | 2 | React: start all three workflows, live steps, findings with evidence, memory approval. Tried in a browser with a fake model; no automated UI tests |
-| Evaluation | 3 | One answer key (`rasta`), scored by hand. No automated scoring |
-| Observability | 3 | Step events, run history, token and time counts |
+| Open-source workflow | 2 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` URL parser & GET fetcher, verified `file:line`+quote citations, prompt-injection neutralization, zero write-back calls. Tested with fake HTTP/models |
+| Run service and API | 1 | 8 registered workflows with `read_only`/`requires_approval` flags, typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), Hackathon Sessions API, Tasks API (enforces dependency order), allow-listed Fix Approval API (single-use code printed to server terminal only + `diff_hash`). Local only; one live scrutiny run succeeded (27 Dec) |
+| Web interface | 2 | Plain-CSS light/dark React+Vite UI (`web/src/`, built cleanly with `tsc --noEmit && vite build`, 0 npm vulnerabilities) covering New Run, Run View (typed SSE, model calls, yield stats, safe markdown), Hackathon Session, Tasks, Fix Approval, Mentor, OpenSource, and Memory. No automated browser UI tests yet |
+| Evaluation | 2 | Paced sequential `evals/runner.py` (configurable delay, JSON reports under `runs/evals/`, never reads `expected.md`) plus offline end-to-end `tests/test_integration.py` covering the full connected loop |
+| Observability | 2 | Typed step/tool/error events (`kind`, `duration_ms`, `payload`, `is_error`), per-step `model_calls` (including `fix`, `mentor`, `opensource`), run history, token and time counts |
 
 ## Known weaknesses
 
@@ -47,7 +47,7 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 - Rulebook check: tables and columns in other PDFs may extract badly, and scanned PDFs need OCR. Its "read these yourself" list only catches English wording such as must or prohibited. The web form takes pasted text, not files.
 - Sandbox: only the standard library and pytest are installed, so projects with other dependencies need a custom image. A fix that passes tests can still be wrong: read the diff.
 - The backup model switches on a daily quota error, or after three temporary failures (overload, per-minute limit). Tested with the Google library's error class and a made-up response body; not yet seen live.
-- After a switch, one report can mix two models; the footer lists which model answered each step (`fix` does not record this yet).
+- After a switch, one report can mix two models; the footer lists which model answered each step (`fix`, `mentor`, and `opensource` also record model calls).
 - A quota error on every model part-way through a scrutiny loses the finished reviews (no checkpointing).
 - `baseline` gets no computed capacity figures, so comparing it with `panel` is not like for like.
 - The canteen and clinic cases and their answer keys are not in this folder, so those results cannot be reproduced.
@@ -182,10 +182,23 @@ The tests need no key.
 .\.venv\Scripts\python.exe -m forgemind.execution plan "Add CSV export with tests" --project demo
 .\.venv\Scripts\python.exe -m forgemind.execution build-sandbox   # once
 .\.venv\Scripts\python.exe -m forgemind.execution test evals\demo_bug
-.\.venv\Scripts\python.exe -m forgemind.execution fix evals\demo_bug    # then: apply runs\<file>-fix.json
+.\.venv\Scripts\python.exe -m forgemind.execution fix evals\demo_bug    # then: apply <run_id>
+# Browser fix approval is disabled unless FORGEMIND_ALLOWED_FOLDERS is set (comma/semicolon separated).
 
 # scrutiny
 .\.venv\Scripts\python.exe -m forgemind.cli proposal.pdf --members 3 --hours 12 --mode panel
+
+# hackathon session (connects rulebook, research, scrutiny, repository, plan, fix).
+.\.venv\Scripts\python.exe -m forgemind.hackathon --help
+
+# mentor (two-stage: pose a question first, then assess your answer).
+.\.venv\Scripts\python.exe -m forgemind.mentor "Docker sandbox isolation"
+
+# open-source issue plan (strictly read-only).
+.\.venv\Scripts\python.exe -m forgemind.opensource https://github.com/owner/repo/issues/123
+
+# evaluation runner (offline smoke test, or paced live runs; never reads expected.md).
+.\.venv\Scripts\python.exe evals\runner.py --offline
 ```
 
 | Command | Model calls, before retries |

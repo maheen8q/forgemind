@@ -119,3 +119,23 @@ open-source workflow ships as a first version.
 - Automated tests use a fake model. Quality is only shown by live runs on your machine.
 - Free-tier limits may be too small to run the whole evaluation on one model in one day.
 - The Docker runner needs Docker Desktop on your computer to be tested for real.
+
+## 5. Completed Plan v2 milestones (T1–T10)
+
+| Task | Scope | Verification |
+| --- | --- | --- |
+| T1 | `fix` as a LangGraph workflow with `diff_hash`, `apply <run_id>`, and HTTP `422` guard on `POST /api/runs {"workflow":"fix"}` | Windows pytest: 97 passed (committed `7f2284b`) |
+| T2 | Research `RejectReason`, `YieldStats`, `## Yield` markdown section, neutralized `context` | Windows pytest: passed |
+| T3 | Shared `core/evidence.py` + Hackathon sessions (`hackathon/*`, `/api/sessions`) with deterministic stale tracking & rule-based suggestions | Windows pytest: 105 passed |
+| T4 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks and refusing cycles | Windows pytest: 108 passed |
+| T5 | Hash-keyed Docker sandbox image build from validated `requirements.txt` (`--only-binary=:all:`, explicit `yes`, `--network none` at test time) | Windows pytest: 118 passed, 1 skipped |
+| T6 | Two-branch `mentor` workflow (structural separation: no answer/explanation/rubric in `QuestionDraft`, zero web search) | Windows pytest: 123 passed, 1 skipped |
+| T7 | Strictly read-only `opensource` workflow (strict GitHub issue URL parser, verified `file:line`+quote citations, injection defense) | Windows pytest: 133 passed, 1 skipped (committed `b8b762a`) |
+| T8–T9 | Workflow capability flags (`read_only`, `requires_approval`), typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), Tasks API, allow-listed Fix Approval API (single-use terminal code + `diff_hash`), plain-CSS light/dark `web/src/` UI | Windows pytest: 137 passed, 1 skipped; `tsc --noEmit && vite build` passed (0 vulnerabilities) |
+| T10 | Paced sequential `evals/runner.py` (never reads `expected.md`), offline E2E `tests/test_integration.py`, updated `README.md` and `docs/PLAN.md` | Pending Windows pytest |
+
+### Architectural decisions from external review (`microsoft/agentic-factory-hack`)
+
+- **Adopted / adapted:** lightweight `read_only` / `requires_approval` metadata on `Workflow`; typed SSE events with `is_error`, `duration_ms`, and `payload`; paced sequential `evals/runner.py` for free-tier quota stability.
+- **Deferred beyond 1 Jan 2027:** node-level LangGraph checkpointing/resume, non-Python test execution in Docker sandbox, mentor web search, optional MCP wrapper.
+- **Rejected:** Microsoft Foundry, Aspire, Cosmos DB, Azure Monitor/OTel collector, A2A Starlette/JSON-RPC, sequential text-only pipeline, keyword routing, unapproved raw chat-history dumps.
