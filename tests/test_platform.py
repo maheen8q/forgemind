@@ -43,7 +43,7 @@ def wait(client, run_id):
 def test_registry_lists_every_workflow(make):
     client = TestClient(create_app(make()))
     listed = client.get("/api/workflows").json()
-    assert [w["name"] for w in listed] == ["scrutiny", "research", "repository", "rulebook", "plan", "fix"]
+    assert [w["name"] for w in listed] == ["scrutiny", "research", "repository", "rulebook", "plan", "fix", "mentor"]
     assert "proposal" in listed[0]["inputs"]["properties"]
 
 

@@ -19,6 +19,8 @@ from ..execution.plan_graph import build_plan_graph
 from ..execution.plan_graph import initial_state as plan_state
 from ..execution.tasks import TaskStore
 from ..graph import build_graph, initial_state
+from ..mentor.graph import build_mentor_graph
+from ..mentor.graph import initial_state as mentor_state
 from ..repo.graph import build_repo_graph
 from ..repo.graph import initial_state as repo_state
 from ..repo.report import markdown as repo_markdown
@@ -350,6 +352,128 @@ def run_fix(inputs: FixInputs, ctx: Context) -> Outcome:
             f"{proposal.diagnosis}\n\n```diff\n{proposal.diff}```\n\n{action}\n")
     summary = f"Tests with fix: {status} | files: {len(proposal.edits)}"
     return Outcome(run_id, "fix", summary, body + footer, saved)
+
+
+class MentorInputs(Inputs):
+    topic: str = Field("", max_length=2000, description="Concept or decision to practice")
+    context: str = Field("", max_length=50_000, description="Optional repo or session context")
+    question: str = Field("", max_length=4000, description="Stage 1 question when answering")
+    question_run_id: str | None = Field(None, description="Stage 1 mentor run ID to answer")
+    user_answer: str = Field("", max_length=20_000, description="Your attempt before feedback")
+
+
+@register("mentor", "Mentor (question then feedback)", MentorInputs)
+def run_mentor(inputs: MentorInputs, ctx: Context) -> Outcome:
+    topic = inputs.topic.strip()
+    context = inputs.context
+    question = inputs.question.strip()
+    user_answer = inputs.user_answer.strip()
+    source_qid = inputs.question_run_id
+
+    if source_qid:
+        if not user_answer:
+            raise ValueError("user_answer is required when answering a mentor question run")
+        from .runs import RunStore
+
+        row = RunStore(memory.default_path()).get(source_qid)
+        if row is None or row["workflow"] != "mentor" or row["status"] != "succeeded":
+            raise ValueError(f"run {source_qid} is not a finished mentor question run")
+        rec = json.loads(row["record"] or "{}")
+        if rec.get("stage") != "question" or not rec.get("question"):
+            raise ValueError(f"run {source_qid} does not contain a mentor question")
+        topic = topic or str(rec.get("topic") or "")
+        question = str(rec["question"])
+        if not context.strip():
+            context = str(rec.get("context") or "")
+    elif user_answer:
+        if not question:
+            raise ValueError("question or question_run_id is required to evaluate user_answer")
+        if not topic:
+            topic = question
+    else:
+        if len(topic) < 3:
+            raise ValueError("topic must be at least 3 characters")
+        recalled = ctx.recall(topic, inputs.project)
+        if recalled:
+            context = f"{context}\n\n{recalled}".strip()
+
+    start = time.time()
+    state = ctx.drive(
+        build_mentor_graph(ctx.model()),
+        mentor_state(topic=topic, context=context, question=question, user_answer=user_answer),
+    )
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    seconds = time.time() - start
+    footer = (f"\n---\nrun={run_id} model={ctx.answered_by()} tokens={tokens} "
+              f"seconds={seconds:.0f}\n")
+
+    if state["feedback"] is None:
+        dq = state["draft_question"]
+        saved = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "stage": "question",
+            "topic": topic,
+            "context": context,
+            "question": dq.question,
+            "focus": dq.focus,
+            "hint": dq.hint,
+            "user_answer": None,
+            "feedback": None,
+            "model": ctx.answered_by(),
+            "tokens": tokens,
+        }
+        lines = [
+            "# ForgeMind mentor — question",
+            "",
+            f"**Topic:** {topic}",
+            f"**Focus:** {dq.focus}",
+            "",
+            dq.question,
+        ]
+        if dq.hint:
+            lines += ["", f"_Hint: {dq.hint}_"]
+        lines += ["", "_No answer or explanation has been generated yet._"]
+        return Outcome(run_id, "mentor", f"Question: {dq.focus}",
+                       "\n".join(lines) + "\n" + footer, saved)
+
+    fb = state["feedback"]
+    saved = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "stage": "feedback",
+        "question_run_id": source_qid,
+        "topic": topic,
+        "question": question,
+        "user_answer": user_answer,
+        "feedback": fb.model_dump(),
+        "model": ctx.answered_by(),
+        "tokens": tokens,
+    }
+    lines = [
+        "# ForgeMind mentor — feedback",
+        "",
+        f"**Topic:** {topic}",
+        f"**Assessment:** {fb.assessment}",
+        "",
+        f"**Question:** {question}",
+        "",
+        f"**Your answer:** {user_answer}",
+        "",
+    ]
+    if fb.what_you_got_right:
+        lines += ["## What you got right", *[f"- {x}" for x in fb.what_you_got_right], ""]
+    if fb.gaps:
+        lines += ["## Gaps to address", *[f"- {x}" for x in fb.gaps], ""]
+    lines += [
+        "## Explanation",
+        fb.explanation,
+        "",
+        "## Follow-up",
+        fb.follow_up,
+    ]
+    return Outcome(run_id, "mentor", f"Feedback: {fb.assessment}",
+                   "\n".join(lines) + "\n" + footer, saved)
 
 def is_remote_target(target: str) -> bool:
     return parse_github(target) is not None
