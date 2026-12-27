@@ -4,12 +4,18 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .schemas import Claim, Contradiction, Query, Source
+from .schemas import Claim, Contradiction, Query, Source, YieldStats
 from .verify import usable
 
 SCHEMA_VERSION = 1
+
+REJECT_LABELS = {
+    "bad_source_id": "named source not found",
+    "too_short": "quote too short to verify",
+    "quote_not_found": "quote not in the named source",
+}
 
 
 class ResearchRecord(BaseModel):
@@ -24,6 +30,7 @@ class ResearchRecord(BaseModel):
     contradictions: list[Contradiction]
     open_questions: list[str]
     errors: list[str]
+    yield_stats: YieldStats = Field(default_factory=YieldStats)
     tokens: int
     seconds: float
 
@@ -35,8 +42,18 @@ def build(state, *, model: str, tokens: int, seconds: float) -> ResearchRecord:
         schema_version=SCHEMA_VERSION,
         run_id=f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}",
         model=model, tokens=tokens, seconds=round(seconds, 1),
+        yield_stats=state.get("yield_stats") or YieldStats(),
         **{k: state[k] for k in keys},
     )
+
+
+def _rejection_text(claim: Claim) -> str:
+    if not claim.quote_verified:
+        return REJECT_LABELS.get(claim.reject_reason or "quote_not_found",
+                                 "quote not in the named source")
+    if claim.support == "unchecked":
+        return "support not checked"
+    return f"not supported: {claim.note}"
 
 
 def markdown(run: ResearchRecord) -> str:
@@ -57,9 +74,19 @@ def markdown(run: ResearchRecord) -> str:
     if rest:
         out += ["## Rejected or unchecked (do not cite)"]
         for c in rest:
-            why = "quote not in the named source" if not c.quote_verified else (
-                "support not checked" if c.support == "unchecked" else f"not supported: {c.note}")
-            out.append(f"- {c.id} [{c.source_id}] {c.text} ({why})")
+            out.append(f"- {c.id} [{c.source_id}] {c.text} ({_rejection_text(c)})")
+        out.append("")
+    ys = run.yield_stats
+    if ys.raw_hits or ys.sources_selected or ys.claims_drafted:
+        capped = f", {ys.claims_capped} over cap" if ys.claims_capped else ""
+        out += [
+            "## Yield",
+            f"- Sources: {ys.sources_selected} selected from {ys.raw_hits} raw hits",
+            f"- Claims: {ys.claims_drafted} drafted, {ys.usable_claims} usable{capped}",
+        ]
+        if ys.rejected_by_reason:
+            reasons = ", ".join(f"{k}={v}" for k, v in ys.rejected_by_reason.items())
+            out.append(f"- Rejected: {reasons}")
         out.append("")
     if run.contradictions:
         out += ["## Contradictions (model judgement)",

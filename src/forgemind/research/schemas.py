@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 QueryKind = Literal["web", "paper"]
 ClaimKind = Literal["reported_fact", "opinion", "hypothesis"]
 Support = Literal["supported", "partly", "not_supported", "unchecked"]
+RejectReason = Literal["bad_source_id", "too_short", "quote_not_found"]
 
 
 class Query(BaseModel):
@@ -20,7 +21,6 @@ class PlanDraft(BaseModel):
 
 class Hit(BaseModel):
     """One search result, straight from a provider."""
-
     url: str
     title: str
     text: str
@@ -48,8 +48,18 @@ class ExtractDraft(BaseModel):
 class Claim(ClaimDraft):
     id: str
     quote_verified: bool  # set by code
+    reject_reason: RejectReason | None = None  # set by code when quote_verified is False
     support: Support = "unchecked"  # a second model's opinion, not proof
     note: str = ""
+
+
+class YieldStats(BaseModel):
+    raw_hits: int = 0
+    sources_selected: int = 0
+    claims_drafted: int = 0
+    claims_capped: int = 0
+    rejected_by_reason: dict[str, int] = Field(default_factory=dict)
+    usable_claims: int = 0
 
 
 class Judgement(BaseModel):

@@ -12,7 +12,7 @@ from langgraph.types import Send
 from ..nodes import QuotaExhausted, ask
 from . import verify
 from .schemas import (
-    Claim, Contradiction, ExtractDraft, Hit, JudgeDraft, PlanDraft, Query, Source,
+    Claim, Contradiction, ExtractDraft, Hit, JudgeDraft, PlanDraft, Query, Source, YieldStats,
 )
 
 log = logging.getLogger("forgemind")
@@ -50,17 +50,21 @@ class ResearchState(TypedDict):
     claims: list[Claim]
     contradictions: list[Contradiction]
     open_questions: list[str]
+    claims_drafted: int
+    yield_stats: YieldStats
 
 
 def initial_state(question: str, context: str = "") -> ResearchState:
     return {"question": question, "context": context, "queries": [], "batches": [],
             "errors": [], "sources": [], "claims": [], "contradictions": [],
-            "open_questions": []}
+            "open_questions": [], "claims_drafted": 0, "yield_stats": YieldStats()}
 
 
 def _neutral(text: str) -> str:
     """Stop a web page from closing our tag and posing as instructions."""
-    return text.replace("<source", "< source").replace("</source", "< /source")
+    for tag in ("source", "context"):
+        text = text.replace(f"<{tag}", f"< {tag}").replace(f"</{tag}", f"< /{tag}")
+    return text
 
 
 def build_research_graph(model, providers: list):
@@ -106,7 +110,11 @@ def build_research_graph(model, providers: list):
     def gather(state):
         ordered = [hits for _, hits in sorted(state["batches"], key=lambda b: b[0])]
         now = datetime.now().astimezone().isoformat(timespec="seconds")
-        return {"sources": verify.select_sources(ordered, now)}
+        sources = verify.select_sources(ordered, now)
+        return {
+            "sources": sources,
+            "yield_stats": verify.yield_stats(state["batches"], sources, 0, []),
+        }
 
     def extract(state):
         if not state["sources"]:
@@ -116,16 +124,24 @@ def build_research_graph(model, providers: list):
             f'<source id="{s.id}">\n{_neutral(s.title)}\n{_neutral(s.text)}\n</source>'
             for s in state["sources"]
         )
-        user = f"Question: {state['question']}\n\n{blocks}"
+        context = (
+            f"<context>\n{_neutral(state['context'])}\n</context>\n\n"
+            if state["context"].strip() else ""
+        )
+        user = f"Question: {state['question']}\n\n{context}{blocks}"
         try:
             draft = ask(model, ExtractDraft, EXTRACT, user)
         except QuotaExhausted:
             raise
         except Exception as exc:
             return {"errors": [f"claim extraction failed: {exc}"]}
+        drafted = len(draft.claims)
+        claims = verify.make_claims(draft.claims[:MAX_CLAIMS], state["sources"])
         return {
-            "claims": verify.make_claims(draft.claims[:MAX_CLAIMS], state["sources"]),
+            "claims": claims,
+            "claims_drafted": drafted,
             "open_questions": draft.open_questions,
+            "yield_stats": verify.yield_stats(state["batches"], state["sources"], drafted, claims),
         }
 
     def judge(state):
@@ -148,15 +164,19 @@ def build_research_graph(model, providers: list):
             return {"errors": [f"support check failed: {exc}"]}
         verdicts = {j.claim_id: j for j in draft.judgements}
         ids = {c.id for c in checked}
+        updated = [
+            c.model_copy(update={"support": verdicts[c.id].support, "note": verdicts[c.id].note})
+            if c.quote_verified and c.id in verdicts else c
+            for c in state["claims"]
+        ]
         return {
-            "claims": [
-                c.model_copy(update={"support": verdicts[c.id].support, "note": verdicts[c.id].note})
-                if c.quote_verified and c.id in verdicts else c
-                for c in state["claims"]
-            ],
+            "claims": updated,
             "contradictions": [
                 x for x in draft.contradictions if len(set(x.claim_ids) & ids) >= 2
             ],
+            "yield_stats": verify.yield_stats(
+                state["batches"], state["sources"], state["claims_drafted"], updated
+            ),
         }
 
     builder = StateGraph(ResearchState)
