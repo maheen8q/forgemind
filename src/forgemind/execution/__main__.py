@@ -1,10 +1,9 @@
 """plan | tasks | status | build-sandbox | test | fix | apply"""
 
 import argparse
+import json
 import logging
 import sys
-import uuid
-from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,11 +11,9 @@ from dotenv import load_dotenv
 from .. import memory
 from ..core.context import Context
 from ..core.runs import RunService, RunStore
+from ..core.workflows import Outcome
 from . import fix, sandbox
 from .tasks import STATUSES, TaskStore
-
-def model():
-    return Context().model()  # includes your backup models
 
 
 def show_tasks(store: TaskStore, project: str) -> None:
@@ -31,6 +28,57 @@ def show_tasks(store: TaskStore, project: str) -> None:
         print("no tasks")
 
 
+def load_proposal(ref: str, store: RunStore | None = None
+                  ) -> tuple[fix.Proposal, str | None, str | None]:
+    """Load a proposal from a JSON file or a recorded fix run ID.
+    Returns (proposal, expected_diff_hash, source_run_id).
+    """
+    path = Path(ref)
+    if path.is_file():
+        return fix.Proposal.model_validate_json(path.read_text(encoding="utf-8")), None, None
+    if store is None:
+        raise ValueError(f"no proposal file named {ref}")
+    row = store.get(ref)
+    if row is None:
+        raise ValueError(f"no proposal file or fix run named {ref}")
+    if row["workflow"] != "fix" or row["status"] != "succeeded" or not row["record"]:
+        raise ValueError(f"run {ref} is not a finished fix run")
+    if any(e["stage"] == "applied" for e in store.events(ref)):
+        raise ValueError(f"fix run {ref} was already applied")
+    record = json.loads(row["record"])
+    raw = record.get("proposal")
+    expected_hash = record.get("diff_hash")
+    if not isinstance(raw, dict) or not isinstance(expected_hash, str) or not expected_hash:
+        raise ValueError(f"fix run {ref} does not contain a verifiable proposal")
+    if record.get("passed") is not True:
+        raise ValueError("the tests did not pass with this fix, so it will not be applied")
+    proposal = fix.Proposal.model_validate(raw)
+    if record.get("root") and Path(proposal.root).resolve() != Path(record["root"]).resolve():
+        raise ValueError("proposal root does not match the recorded run; run fix again")
+    return proposal, expected_hash, ref
+
+
+def record_apply(store: RunStore, proposal: fix.Proposal, changed: list[str],
+                 actual_hash: str, source_ref: str, source_run_id: str | None = None) -> str:
+    """Record an approved apply in run history without calling a model."""
+    inputs = {"source": source_ref, "source_run_id": source_run_id,
+              "root": proposal.root, "diff_hash": actual_hash}
+    job = store.create("fix-apply", inputs, "cli")
+    store.start(job)
+    if source_run_id:
+        store.event(source_run_id, "applied")
+    store.event(job, "apply")
+    files = ", ".join(changed)
+    body = (f"# ForgeMind fix applied\n\n**Project:** {proposal.root}\n"
+            f"**Source:** {source_ref}\n**Changed:** {files}\n\n"
+            f"---\nrun={job} diff_hash={actual_hash[:12]}\n")
+    record = {"schema_version": 1, "run_id": job, "source": source_ref,
+              "source_run_id": source_run_id, "root": proposal.root,
+              "changed": changed, "diff_hash": actual_hash}
+    store.succeed(job, Outcome(job, "fix-apply", f"Applied: {files}", body, record))
+    return job
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="forgemind.execution")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -43,10 +91,11 @@ def main(argv=None):
     status.add_argument("value", choices=STATUSES)
     sub.add_parser("build-sandbox", help="once; needs Docker running")
     sub.add_parser("test").add_argument("folder", type=Path)
-    sub.add_parser("fix", help="propose a fix (1 or 2 model calls)").add_argument("folder", type=Path)
-    sub.add_parser("apply").add_argument("proposal", type=Path)
+    fix_cmd = sub.add_parser("fix", help="propose a fix (1 or 2 model calls)")
+    fix_cmd.add_argument("folder", type=Path)
+    fix_cmd.add_argument("--project", default=None)
+    sub.add_parser("apply").add_argument("proposal", help="proposal JSON file or fix run ID")
     args = parser.parse_args(argv)
-
     load_dotenv()
     logging.basicConfig(level=logging.WARNING, format="  %(message)s")
     logging.getLogger("forgemind").setLevel(logging.INFO)
@@ -71,26 +120,37 @@ def main(argv=None):
         elif args.command == "fix":
             if not args.folder.is_dir():
                 raise ValueError("fix needs a local folder")
-            proposal = fix.propose_fix(model(), args.folder, sandbox.run_tests)
-            if proposal is None:
+            service = RunService(RunStore(memory.default_path()), Context)
+            inputs = {"folder": str(args.folder.resolve())}
+            if args.project:
+                inputs["project"] = args.project
+            run_id, outcome = service.execute("fix", inputs)
+            outcome.save(Path("runs"))
+            saved_proposal = outcome.record.get("proposal")
+            if saved_proposal is None:
                 print("tests already pass")
                 return
-            out = Path("runs") / f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}-fix.json"
-            out.parent.mkdir(exist_ok=True)
-            out.write_text(proposal.model_dump_json(indent=1), encoding="utf-8")
+            proposal = fix.Proposal.model_validate(saved_proposal)
             print(f"\n{proposal.diagnosis}\n\n{proposal.diff}")
             print("tests with this fix:", "PASS" if proposal.after.passed else "STILL FAILING")
             if proposal.after.passed:
-                print(f"nothing changed yet. To apply: python -m forgemind.execution apply {out}")
+                print(f"nothing changed yet (run {run_id}). To apply: "
+                      f"python -m forgemind.execution apply {run_id}")
             else:
                 print(f"\n{proposal.after.output}\nnothing changed, and this fix cannot be applied")
         else:
-            proposal = fix.Proposal.model_validate_json(args.proposal.read_text(encoding="utf-8"))
-            print(f"in {proposal.root}:\n\n{fix.preview(proposal)}")
+            store = None if Path(args.proposal).is_file() else RunStore(memory.default_path())
+            proposal, expected_hash, source_run_id = load_proposal(args.proposal, store)
+            shown = fix.preview(proposal, expected_hash)
+            print(f"in {proposal.root}:\n\n{shown}")
             if input("Apply this change? Type yes: ").strip().lower() != "yes":
                 print("not applied")
                 return
-            print("changed:", ", ".join(fix.apply(proposal)))
+            changed = fix.apply(proposal, expected_hash)
+            apply_store = store or RunStore(memory.default_path())
+            apply_id = record_apply(apply_store, proposal, changed, fix.diff_hash(shown),
+                                    args.proposal, source_run_id)
+            print(f"changed: {', '.join(changed)} (recorded as {apply_id})")
     except (ValueError, OSError, RuntimeError) as exc:
         sys.exit(f"Error: {exc}")
 

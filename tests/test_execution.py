@@ -200,3 +200,95 @@ def test_apply_shows_what_it_will_write_not_the_saved_diff_text(project, tmp_pat
     cli.main(["apply", str(saved)])
     shown = capsys.readouterr().out
     assert "harmless" not in shown and "+    return workers * int(" in shown
+
+
+def test_fix_is_a_recorded_workflow_with_model_per_step(project, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    monkeypatch.setattr(sandbox, "run_tests", local_runner)
+    original = (project / "capacity.py").read_bytes()
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_MODEL": "fake-fix"},
+                        model_factory=lambda name: fixer([GOOD])),
+    )
+    job, outcome = service.execute("fix", {"folder": str(project), "project": "demo"})
+    row = store.get(job)
+    assert row["status"] == "succeeded" and row["workflow"] == "fix"
+    assert outcome.record["model_calls"] == [{"step": "propose", "model": "fake-fix"}]
+    assert "models by step: propose=fake-fix" in row["markdown"]
+    assert outcome.record["diff_hash"] == fix.diff_hash(outcome.record["proposal"]["diff"])
+    assert (project / "capacity.py").read_bytes() == original  # graph never applies
+    stages = [e["stage"] for e in store.events(job)]
+    assert stages == ["test_before", "propose", "try_fix"]
+    loaded = json.loads(row["record"])
+    assert loaded["proposal"]["after"]["passed"] is True
+
+
+def test_failed_fix_run_is_recorded_in_history(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    monkeypatch.setattr(sandbox, "run_tests", local_runner)
+    bad = fix.Edit(path="test_capacity.py", old="18", new="20")
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_MODEL": "fake-fix"},
+                        model_factory=lambda name: fixer([bad])),
+    )
+    with pytest.raises(ValueError):
+        service.execute("fix", {"folder": str(project)})
+    latest = store.recent(1)[0]
+    assert latest["workflow"] == "fix" and latest["status"] == "failed"
+
+
+def test_fix_cli_records_apply_by_run_id_and_refuses_tampering(project, tmp_path,
+                                                               monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    monkeypatch.setattr(sandbox, "run_tests", local_runner)
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_MODEL": "fake-fix"},
+                        model_factory=lambda name: fixer([GOOD])),
+    )
+    job, outcome = service.execute("fix", {"folder": str(project)})
+    original = (project / "capacity.py").read_bytes()
+
+    # Tampered diff hash in run record must be refused before prompting.
+    tampered = dict(outcome.record, diff_hash="0" * 64)
+    store._write("UPDATE runs SET record=? WHERE id=?", (json.dumps(tampered), job))
+    with pytest.raises(SystemExit, match="recorded hash"):
+        cli.main(["apply", job])
+    assert (project / "capacity.py").read_bytes() == original
+
+    # Missing diff hash in run record must also be refused.
+    stripped = dict(outcome.record)
+    stripped.pop("diff_hash")
+    store._write("UPDATE runs SET record=? WHERE id=?", (json.dumps(stripped), job))
+    with pytest.raises(SystemExit, match="verifiable"):
+        cli.main(["apply", job])
+    assert (project / "capacity.py").read_bytes() == original
+
+    # Restore valid record: declining leaves files unchanged and records no apply.
+    store._write("UPDATE runs SET record=? WHERE id=?", (json.dumps(outcome.record), job))
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    cli.main(["apply", job])
+    assert (project / "capacity.py").read_bytes() == original
+    assert "not applied" in capsys.readouterr().out
+    assert not any(r["workflow"] == "fix-apply" for r in store.recent(10))
+
+    # Approving writes the fix, records fix-apply and marks the source run applied.
+    monkeypatch.setattr("builtins.input", lambda _: "yes")
+    cli.main(["apply", job])
+    assert local_runner(project).passed
+    assert "applied" in [e["stage"] for e in store.events(job)]
+    applies = [r for r in store.recent(10) if r["workflow"] == "fix-apply"]
+    assert len(applies) == 1 and applies[0]["status"] == "succeeded"
+
+    # Repeat apply of the same run ID is refused.
+    with pytest.raises(SystemExit, match="already applied"):
+        cli.main(["apply", job])

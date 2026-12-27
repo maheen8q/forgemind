@@ -79,6 +79,8 @@ def create_app(service: RunService | None = None) -> FastAPI:
         if body.workflow == "repository" and not workflows.is_remote_target(
                 str(body.inputs.get("target", ""))):
             raise HTTPException(422, "the API accepts GitHub URLs only")
+        if body.workflow == "fix":
+            raise HTTPException(422, "fix runs from the command line")
         try:
             return {"run_id": service.submit(body.workflow, body.inputs)}
         except ValidationError as exc:

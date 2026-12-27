@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel
 
-from ..nodes import ask
 from ..repo.source import Repo
 from .sandbox import TestRun, copy_project
 
@@ -104,33 +103,12 @@ def material(root: Path, output: str) -> str:
 
 def propose_fix(model, root: Path, run_tests) -> Proposal | None:
     """None if the tests already pass. Your files are not touched.
-
     A fix that fails is shown to the model once, with its test output, for another try.
     The returned proposal may still be failing: check `after.passed`.
     """
-    root = root.resolve()
-    log.info("run tests")
-    before = run_tests(root)
-    if before.passed:
-        return None
-    proposal, output = None, before.output
-    for attempt in range(MAX_ATTEMPTS):
-        log.info("diagnose" if attempt == 0 else "that fix failed the tests; try once more")
-        try:
-            draft = ask(model, FixDraft, PROMPT, material(root, output))
-            changes = patched(root, draft.edits)
-        except ValueError:
-            if proposal is None:
-                raise
-            break  # the retry was unusable: report the tested attempt
-        proposal = _try(root, draft, changes, before, run_tests)
-        if proposal.after.passed:
-            break
-        output = (f"{before.output}\n\nA previous fix was tried and the tests still failed.\n"
-                  f"Rejected diff:\n{proposal.diff}\nTest output with it:\n"
-                  f"{proposal.after.output}\n\nWrite your edits against the original files below.")
-    return proposal
+    from .graph import build_fix_graph, initial_state
 
+    return build_fix_graph(model, run_tests).invoke(initial_state(root))["proposal"]
 
 def _try(root: Path, draft: FixDraft, changes, before: TestRun, run_tests) -> Proposal:
     """Run the tests on a copy with these changes."""
@@ -152,7 +130,11 @@ def diff_of(changes) -> str:
                                          f"a/{path}", f"b/{path}"))
 
 
-def _checked_changes(proposal: Proposal):
+def diff_hash(diff: str) -> str:
+    return hashlib.sha256(diff.encode("utf-8")).hexdigest()
+
+
+def _checked_changes(proposal: Proposal, expected_diff_hash: str | None = None):
     """What apply would write, re-derived from the edits. The saved file is not trusted."""
     if not proposal.after.passed:
         raise ValueError("the tests did not pass with this fix, so it will not be applied")
@@ -161,16 +143,18 @@ def _checked_changes(proposal: Proposal):
     if set(changes) != set(proposal.hashes) or any(
             _hash(root / p) != h for p, h in proposal.hashes.items()):
         raise ValueError("files changed since the fix was tested; run fix again")
+    if expected_diff_hash is not None and diff_hash(diff_of(changes)) != expected_diff_hash:
+        raise ValueError("proposal diff does not match the recorded hash; run fix again")
     return root, changes
 
 
-def preview(proposal: Proposal) -> str:
+def preview(proposal: Proposal, expected_diff_hash: str | None = None) -> str:
     """The diff to approve: built from the edits, never from the saved `diff` text."""
-    return diff_of(_checked_changes(proposal)[1])
+    return diff_of(_checked_changes(proposal, expected_diff_hash)[1])
 
 
-def apply(proposal: Proposal) -> list[str]:
+def apply(proposal: Proposal, expected_diff_hash: str | None = None) -> list[str]:
     """Write a tested fix. The caller must already have your approval."""
-    root, changes = _checked_changes(proposal)
+    root, changes = _checked_changes(proposal, expected_diff_hash)
     _write(root, changes)
     return list(changes)

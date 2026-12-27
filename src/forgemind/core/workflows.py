@@ -12,6 +12,9 @@ from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import logic, memory, nodes, record, render
+from ..execution import fix, sandbox
+from ..execution.graph import build_fix_graph
+from ..execution.graph import initial_state as fix_state
 from ..execution.tasks import PROMPT as PLAN_PROMPT
 from ..execution.tasks import PlanDraft, TaskStore
 from ..graph import build_graph, initial_state
@@ -253,6 +256,44 @@ def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
              "model": ctx.answered_by(), "tasks": [t.model_dump() for t in tasks]}
     return Outcome(run_id, "plan", f"Tasks: {len(tasks)}", "\n".join(lines) + "\n", saved)
 
+
+
+class FixInputs(Inputs):
+    folder: str = Field(min_length=1, max_length=500, description="Local project folder")
+
+
+@register("fix", "Propose a tested fix", FixInputs)
+def run_fix(inputs: FixInputs, ctx: Context) -> Outcome:
+    root = Path(inputs.folder).resolve()
+    if not root.is_dir():
+        raise ValueError("fix needs a local folder")
+    start = time.time()
+    state = ctx.drive(build_fix_graph(ctx.model(), sandbox.run_tests), fix_state(root))
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    seconds = time.time() - start
+    footer = (f"\n---\nrun={run_id} model={ctx.answered_by()} tokens={tokens} "
+              f"seconds={seconds:.0f}\n")
+    proposal = state["proposal"]
+    if proposal is None:
+        saved = {"schema_version": 1, "run_id": run_id, "root": str(root),
+                 "before": state["before"].model_dump(), "proposal": None,
+                 "diff_hash": None, "passed": True, "attempts": state["attempt"],
+                 "model": ctx.answered_by(), "tokens": tokens}
+        body = f"# ForgeMind fix\n\n**Project:** {root}\n\nTests already pass. Nothing changed.\n"
+        return Outcome(run_id, "fix", "Tests already pass", body + footer, saved)
+    dhash = fix.diff_hash(proposal.diff)
+    status = "PASS" if proposal.after.passed else "STILL FAILING"
+    saved = {"schema_version": 1, "run_id": run_id, "root": str(root),
+             "proposal": proposal.model_dump(mode="json"), "diff_hash": dhash,
+             "passed": proposal.after.passed, "attempts": state["attempt"],
+             "model": ctx.answered_by(), "tokens": tokens}
+    action = (f"Nothing changed yet. To apply: python -m forgemind.execution apply {run_id}"
+              if proposal.after.passed else "Nothing changed, and this fix cannot be applied.")
+    body = (f"# ForgeMind fix\n\n**Project:** {root}\n"
+            f"**Tests with this fix:** {status}\n**Diff hash:** `{dhash[:12]}`\n\n"
+            f"{proposal.diagnosis}\n\n```diff\n{proposal.diff}```\n\n{action}\n")
+    summary = f"Tests with fix: {status} | files: {len(proposal.edits)}"
+    return Outcome(run_id, "fix", summary, body + footer, saved)
 
 def is_remote_target(target: str) -> bool:
     return parse_github(target) is not None
