@@ -157,8 +157,18 @@ def test_apply_needs_the_word_yes(project, tmp_path, monkeypatch, capsys):
 def test_planning_is_a_recorded_workflow(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
 
+    from forgemind.execution.tasks import DesignComponent, DesignDraft
+
     class Planner:
         def with_structured_output(self, schema):
+            if schema is DesignDraft:
+                return RunnableLambda(lambda _: DesignDraft(
+                    summary="Minimal service",
+                    components=[DesignComponent(name="api", responsibility="routes")],
+                    interfaces=["POST /items"],
+                    data=["items table"],
+                    risks=["cold start"],
+                ))
             return RunnableLambda(lambda _: schema(tasks=[task("B", "A"), task("A")]))
 
     service = RunService(RunStore(tmp_path / "r.db"),
@@ -292,3 +302,84 @@ def test_fix_cli_records_apply_by_run_id_and_refuses_tampering(project, tmp_path
     # Repeat apply of the same run ID is refused.
     with pytest.raises(SystemExit, match="already applied"):
         cli.main(["apply", job])
+
+
+def test_replan_preserves_done_tasks_and_refuses_cycles(tmp_path):
+    store = TaskStore(tmp_path / "t.db")
+    first, second = store.add_plan("p", [task("A"), task("B", "A")])
+    store.set_status(first, "done")
+
+    # A cyclic replan must fail without deleting either existing task.
+    with pytest.raises(ValueError, match="cycle"):
+        store.replan("p", [task("X", "Y"), task("Y", "X")])
+    assert [(t.id, t.title, t.status) for t in store.tasks("p")] == [
+        (first, "A", "done"), (second, "B", "todo"),
+    ]
+
+    # A valid replan keeps done task A's ID/status and drops old unfinished B.
+    kept, created = store.replan("p", [
+        TaskDraft(key="K1", title="A", acceptance="a", hours=2),
+        TaskDraft(key="K2", title="C", acceptance="c", depends_on=["K1"], hours=3),
+    ])
+    assert kept == [first] and len(created) == 1
+    tasks = store.tasks("p")
+    assert [(t.id, t.title, t.status) for t in tasks] == [
+        (first, "A", "done"), (created[0], "C", "todo"),
+    ]
+    assert tasks[1].depends_on == [first]
+    store.set_status(created[0], "doing")  # allowed because A is already done
+
+
+def test_plan_graph_records_design_models_and_warns_over_capacity(tmp_path, monkeypatch):
+    from forgemind.execution.tasks import DesignComponent, DesignDraft
+
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+
+    class OverPlanner:
+        def with_structured_output(self, schema):
+            if schema is DesignDraft:
+                return RunnableLambda(lambda _: DesignDraft(
+                    summary="Two-module design",
+                    components=[DesignComponent(name="core", responsibility="logic")],
+                    interfaces=["CLI"],
+                    data=["SQLite"],
+                    risks=["scope creep"],
+                ))
+            return RunnableLambda(lambda _: schema(tasks=[
+                TaskDraft(key="T1", title="Core", acceptance="unit tests pass", hours=6),
+                TaskDraft(key="T2", title="UI", acceptance="build passes",
+                          depends_on=["T1"], hours=8),
+            ]))
+
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_MODEL": "fake-plan", "FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: OverPlanner()),
+    )
+    job, outcome = service.execute("plan", {
+        "goal": "ship a working release", "project": "p", "capacity_hours": 10,
+    })
+    assert outcome.summary == "Tasks: 2 | warnings: 1"
+    assert outcome.record["total_hours"] == 14
+    assert outcome.record["design"]["summary"] == "Two-module design"
+    assert outcome.record["model_calls"] == [
+        {"step": "design", "model": "fake-plan"},
+        {"step": "tasks", "model": "fake-plan"},
+    ]
+    assert "above team capacity of 10" in outcome.markdown
+    assert [e["stage"] for e in store.events(job)] == ["design", "tasks", "check"]
+
+
+def test_task_store_migrates_legacy_table_without_hours(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, "
+                     "project TEXT NOT NULL, title TEXT, acceptance TEXT, status TEXT)")
+        conn.execute("INSERT INTO tasks VALUES (1, 'p', 'Old', 'done', 'done')")
+    store = TaskStore(db)
+    assert [(t.title, t.hours) for t in store.tasks("p")] == [("Old", None)]
+    store.add_plan("p", [TaskDraft(key="N1", title="New", acceptance="ok", hours=1.5)])
+    assert [(t.title, t.hours) for t in store.tasks("p")] == [("Old", None), ("New", 1.5)]

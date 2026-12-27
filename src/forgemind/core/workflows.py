@@ -15,8 +15,9 @@ from .. import logic, memory, nodes, record, render
 from ..execution import fix, sandbox
 from ..execution.graph import build_fix_graph
 from ..execution.graph import initial_state as fix_state
-from ..execution.tasks import PROMPT as PLAN_PROMPT
-from ..execution.tasks import PlanDraft, TaskStore
+from ..execution.plan_graph import build_plan_graph
+from ..execution.plan_graph import initial_state as plan_state
+from ..execution.tasks import TaskStore
 from ..graph import build_graph, initial_state
 from ..repo.graph import build_repo_graph
 from ..repo.graph import initial_state as repo_state
@@ -235,28 +236,83 @@ def run_rulebook(inputs: RulebookInputs, ctx: Context) -> Outcome:
 class PlanInputs(Inputs):
     goal: str = Field(min_length=10, max_length=20_000)
     project: str = Field(min_length=1, max_length=100)
+    capacity_hours: float | None = Field(
+        default=None, gt=0, description="Available team person-hours"
+    )
+    replan: bool = Field(
+        default=False, description="Replace unfinished tasks while preserving done tasks"
+    )
 
 
-@register("plan", "Plan tasks", PlanInputs)
+@register("plan", "Design and plan tasks", PlanInputs)
 def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
     notes = ctx.recall(inputs.goal, inputs.project)
-    user = f"<goal>\n{inputs.goal}\n</goal>\n<notes>\n{notes}\n</notes>"
-    ctx.emit("plan")
-    draft = nodes.ask(ctx.model(), PlanDraft, PLAN_PROMPT, user)
     store = TaskStore(memory.default_path())
-    ids = store.add_plan(inputs.project, draft.tasks)
-    tasks = [t for t in store.tasks(inputs.project) if t.id in ids]
-    run_id = ctx.run_id or new_run_id()
+    existing_done = (
+        [t.title for t in store.tasks(inputs.project) if t.status == "done"]
+        if inputs.replan else []
+    )
+    start = time.time()
+    state = ctx.drive(
+        build_plan_graph(ctx.model()),
+        plan_state(inputs.goal, notes, inputs.capacity_hours, existing_done),
+    )
+    ordered = state["ordered_tasks"]
+    if inputs.replan:
+        kept_done_ids, active_ids = store.replan(inputs.project, ordered)
+    else:
+        kept_done_ids, active_ids = [], store.add_plan(inputs.project, ordered)
+    all_tasks = store.tasks(inputs.project)
+    created = [t for t in all_tasks if t.id in active_ids]
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    seconds = time.time() - start
+    design = state["design"]
+    warnings = state["warnings"]
     lines = ["# ForgeMind plan", "", f"**Goal:** {inputs.goal}", ""]
-    for t in tasks:
+    if design:
+        lines += ["## Design", design.summary, ""]
+        if design.components:
+            lines.append("### Components")
+            for c in design.components:
+                deps = f" (depends on: {', '.join(c.dependencies)})" if c.dependencies else ""
+                lines.append(f"- **{c.name}**{deps}: {c.responsibility}")
+            lines.append("")
+        for heading, items in (("Interfaces", design.interfaces),
+                               ("Data", design.data),
+                               ("Risks", design.risks)):
+            if items:
+                lines += [f"### {heading}", *[f"- {item}" for item in items], ""]
+    if warnings:
+        lines += ["## Warnings", *[f"- {w}" for w in warnings], ""]
+    lines.append("## Tasks")
+    if kept_done_ids:
+        lines.append(f"_Preserved {len(kept_done_ids)} done task(s): "
+                     f"{', '.join(map(str, kept_done_ids))}._")
+    for t in created:
         needs = f" (after {', '.join(map(str, t.depends_on))})" if t.depends_on else ""
-        lines += [f"- **{t.id}. {t.title}**{needs}", f"  - Done when: {t.acceptance}"]
-    lines += ["", "---", f"run={run_id} model={ctx.answered_by()}"]
-    saved = {"schema_version": 1, "run_id": run_id, "goal": inputs.goal,
-             "model": ctx.answered_by(), "tasks": [t.model_dump() for t in tasks]}
-    return Outcome(run_id, "plan", f"Tasks: {len(tasks)}", "\n".join(lines) + "\n", saved)
-
-
+        hrs = f" [{t.hours:g}h]" if t.hours is not None else ""
+        lines += [f"- **{t.id}. {t.title}**{hrs}{needs}", f"  - Done when: {t.acceptance}"]
+    lines += [
+        "", "---",
+        f"run={run_id} model={ctx.answered_by()} tokens={tokens} seconds={seconds:.0f}",
+    ]
+    saved = {
+        "schema_version": 2,
+        "run_id": run_id,
+        "goal": inputs.goal,
+        "project": inputs.project,
+        "replan": inputs.replan,
+        "capacity_hours": inputs.capacity_hours,
+        "total_hours": state["total_hours"],
+        "warnings": warnings,
+        "kept_done_ids": kept_done_ids,
+        "design": design.model_dump() if design else None,
+        "model": ctx.answered_by(),
+        "tokens": tokens,
+        "tasks": [t.model_dump() for t in created],
+    }
+    summary = f"Tasks: {len(created)}" + (f" | warnings: {len(warnings)}" if warnings else "")
+    return Outcome(run_id, "plan", summary, "\n".join(lines) + "\n", saved)
 
 class FixInputs(Inputs):
     folder: str = Field(min_length=1, max_length=500, description="Local project folder")

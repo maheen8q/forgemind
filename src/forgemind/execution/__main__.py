@@ -22,7 +22,8 @@ def show_tasks(store: TaskStore, project: str) -> None:
     for t in tasks:
         ready = t.status == "todo" and set(t.depends_on) <= done
         needs = f"  (after {', '.join(map(str, t.depends_on))})" if t.depends_on else ""
-        print(f"{t.id:>3}  {t.status:<6}{'ready ' if ready else '      '}{t.title}{needs}")
+        hrs = f" [{t.hours:g}h]" if t.hours is not None else ""
+        print(f"{t.id:>3}  {t.status:<6}{'ready ' if ready else '      '}{t.title}{hrs}{needs}")
         print(f"                 done when: {t.acceptance}")
     if not tasks:
         print("no tasks")
@@ -85,6 +86,9 @@ def main(argv=None):
     plan = sub.add_parser("plan", help="goal -> tasks (1 model call)")
     plan.add_argument("goal")
     plan.add_argument("--project", required=True)
+    plan.add_argument("--capacity-hours", type=float, default=None)
+    plan.add_argument("--replan", action="store_true",
+                      help="replace unfinished tasks while keeping done tasks")
     sub.add_parser("tasks").add_argument("--project", required=True)
     status = sub.add_parser("status")
     status.add_argument("id", type=int)
@@ -109,7 +113,12 @@ def main(argv=None):
             sys.exit(0 if run.passed else 1)
         elif args.command == "plan":
             service = RunService(RunStore(memory.default_path()), Context)
-            _, outcome = service.execute("plan", {"goal": args.goal, "project": args.project})
+            inputs = {"goal": args.goal, "project": args.project, "replan": args.replan}
+            if args.capacity_hours is not None:
+                inputs["capacity_hours"] = args.capacity_hours
+            _, outcome = service.execute("plan", inputs)
+            for w in outcome.record.get("warnings") or []:
+                print(w)
             outcome.save(Path("runs"))
             show_tasks(TaskStore(memory.default_path()), args.project)
         elif args.command == "tasks":
