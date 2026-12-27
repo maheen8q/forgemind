@@ -8,7 +8,9 @@ hash-locked fix apply, two-stage mentor, read-only opensource, and eval runner.
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
+import sys
 from pathlib import Path
 
 import httpx
@@ -288,7 +290,8 @@ def test_full_hackathon_loop_end_to_end(tmp_path, monkeypatch):
     })
     sc1_row = runs.get(sc1)
     assert sc1_row["status"] == "succeeded"
-    assert any(f["severity"] == "blocker" for f in sc1_row["record"]["findings"])
+    sc1_rec = json.loads(sc1_row["record"])
+    assert any(f["severity"] == "blocker" for f in sc1_rec["findings"])
     # Confirm upstream run IDs were injected into scrutiny context.
     assert any(f"run={rb1}" in p or f"run={res1}" in p for name, p in model.seen_prompts if name == "ProblemDefinition")
 
@@ -310,7 +313,7 @@ def test_full_hackathon_loop_end_to_end(tmp_path, monkeypatch):
     sc2 = run_stage("scrutiny", {
         "proposal": "A flood routing app.", "members": 3, "hours": 12, "mode": "panel",
     })
-    assert runs.get(sc2)["record"]["report"]["verdict"] == "proceed"
+    assert json.loads(runs.get(sc2)["record"])["report"]["verdict"] == "proceed"
 
     # 6. Plan (creates tasks with hours), mark A done, then replan preserving done task.
     pl1 = run_stage("plan", {"goal": "Ship single-district flood routing MVP", "capacity_hours": 10})
@@ -337,8 +340,9 @@ def test_full_hackathon_loop_end_to_end(tmp_path, monkeypatch):
     fx_row = runs.get(fx_id)
     assert fx_row["status"] == "succeeded"
     assert (proj / "capacity.py").read_bytes() == original
-    dhash = fx_row["record"]["diff_hash"]
-    proposal = fix.Proposal.model_validate(fx_row["record"]["proposal"])
+    fx_rec = json.loads(fx_row["record"])
+    dhash = fx_rec["diff_hash"]
+    proposal = fix.Proposal.model_validate(fx_rec["proposal"])
     diff_text = fix.preview(proposal, dhash)
     assert fix.diff_hash(diff_text) == dhash
     changed = fix.apply(proposal, dhash)
@@ -386,9 +390,13 @@ def test_mentor_and_opensource_integration_through_run_service(tmp_path, monkeyp
 def test_eval_runner_offline_never_leaks_expected_md(tmp_path):
     runner_path = Path(__file__).parents[1] / "evals" / "runner.py"
     spec = importlib.util.spec_from_file_location("forgemind_eval_runner", runner_path)
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.modules.pop(spec.name, None)
 
     cases_dir = tmp_path / "cases"
     case = cases_dir / "sample"

@@ -127,7 +127,11 @@ def run_scrutiny_case(
             source="eval",
         )
         row = service.store.get(job) or {}
-        record = row.get("record") or {}
+        raw_record = row.get("record")
+        if isinstance(raw_record, str):
+            record = json.loads(raw_record)
+        else:
+            record = raw_record or outcome.record
         passed, checks = _evaluate_scrutiny(record)
         return CaseResult(
             case=name,

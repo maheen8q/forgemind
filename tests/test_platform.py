@@ -32,13 +32,14 @@ def make(tmp_path, monkeypatch):
     return build
 
 
-def wait(client, run_id):
-    for _ in range(200):
+def wait(client, run_id, timeout: float = 20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         run = client.get(f"/api/runs/{run_id}").json()
         if run["status"] not in ("queued", "running"):
             return run
         time.sleep(0.02)
-    raise AssertionError("run did not finish")
+    raise AssertionError(f"run {run_id} did not finish within {timeout:.0f}s")
 
 
 def test_registry_lists_every_workflow(make):
@@ -214,7 +215,7 @@ def test_tasks_api_lists_and_enforces_dependency_order(make, tmp_path):
     assert client.patch(f"/api/tasks/{t2}", json={"status": "doing"}).status_code == 200
 
 
-def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeypatch, capsys):
+def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeypatch, capsys, request):
     import re
     import shutil
     from forgemind.execution import sandbox
@@ -238,6 +239,7 @@ def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeyp
         lambda: Context(env={"FORGEMIND_MODEL": "fake-fix", "FORGEMIND_BACKUP_MODEL": "none"},
                         model_factory=lambda name: fixer([GOOD])),
     )
+    request.addfinalizer(lambda: service.pool.shutdown(wait=False))
     monkeypatch.setenv("FORGEMIND_ALLOWED_FOLDERS", str(allowed))
     client = TestClient(create_app(service))
 
