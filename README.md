@@ -6,7 +6,7 @@ what was decided, and make its owner a stronger engineer.
 
 It is not only a proposal checker. Proposal scrutiny is the first workflow.
 
-**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 · **Next hard date:** hackathon, 4–5 Jan
+**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 ·
 
 ## Status
 
