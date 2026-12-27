@@ -62,20 +62,22 @@ class Workflow:
     title: str
     inputs: type[BaseModel]
     run: Callable[[BaseModel, Context], Outcome]
+    read_only: bool = True
+    requires_approval: bool = False
 
 
 REGISTRY: dict[str, Workflow] = {}
 
 
-def register(name: str, title: str, inputs: type[BaseModel]):
+def register(name: str, title: str, inputs: type[BaseModel], *,
+             read_only: bool = True, requires_approval: bool = False):
     def wrap(run):
         if name in REGISTRY:
             raise ValueError(f"workflow {name} is already registered")
-        REGISTRY[name] = Workflow(name, title, inputs, run)
+        REGISTRY[name] = Workflow(name, title, inputs, run,
+                                  read_only=read_only, requires_approval=requires_approval)
         return run
-
     return wrap
-
 
 def get(name: str) -> Workflow:
     if name not in REGISTRY:
@@ -324,7 +326,7 @@ class FixInputs(Inputs):
     folder: str = Field(min_length=1, max_length=500, description="Local project folder")
 
 
-@register("fix", "Propose a tested fix", FixInputs)
+@register("fix", "Propose a tested fix", FixInputs, read_only=False, requires_approval=True)
 def run_fix(inputs: FixInputs, ctx: Context) -> Outcome:
     root = Path(inputs.folder).resolve()
     if not root.is_dir():

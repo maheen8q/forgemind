@@ -1,6 +1,7 @@
 """The run service and the API, with a fake model. No network."""
 
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -171,3 +172,112 @@ def test_the_interface_is_served_without_hiding_the_api(make):
     client = TestClient(create_app(make()))
     assert '<div id="root">' in client.get("/").text
     assert client.get("/api/runs").json() == []
+
+
+def test_workflows_expose_capability_metadata(make):
+    client = TestClient(create_app(make()))
+    by_name = {w["name"]: w for w in client.get("/api/workflows").json()}
+    assert by_name["fix"]["read_only"] is False
+    assert by_name["fix"]["requires_approval"] is True
+    for ro in ("scrutiny", "research", "repository", "rulebook", "mentor", "opensource"):
+        assert by_name[ro]["read_only"] is True
+
+
+def test_sse_stream_includes_typed_fields_and_is_error(make):
+    def broken(name):
+        raise RuntimeError("boom")
+
+    client = TestClient(create_app(make(broken, {})))
+    run_id = client.post("/api/runs", json={"workflow": "scrutiny", "inputs": SCRUTINY}).json()["run_id"]
+    run = wait(client, run_id)
+    assert run["status"] == "failed"
+    stream = client.get(f"/api/runs/{run_id}/events").text
+    assert "event: error" in stream
+    assert '"is_error": true' in stream
+
+
+def test_tasks_api_lists_and_enforces_dependency_order(make, tmp_path):
+    from forgemind.execution.tasks import TaskDraft, TaskStore
+
+    ts = TaskStore(tmp_path / "m.db")
+    t1, t2 = ts.add_plan("demo", [
+        TaskDraft(key="A", title="First", acceptance="ok", hours=1),
+        TaskDraft(key="B", title="Second", acceptance="ok", depends_on=["A"], hours=2),
+    ])
+    client = TestClient(create_app(make()))
+    assert client.get("/api/tasks/projects").json() == ["demo"]
+    assert [t["title"] for t in client.get("/api/tasks", params={"project": "demo"}).json()] == [
+        "First", "Second"
+    ]
+    assert client.patch(f"/api/tasks/{t2}", json={"status": "doing"}).status_code == 409
+    assert client.patch(f"/api/tasks/{t1}", json={"status": "done"}).status_code == 200
+    assert client.patch(f"/api/tasks/{t2}", json={"status": "doing"}).status_code == 200
+
+
+def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeypatch, capsys):
+    import re
+    import shutil
+    from forgemind.execution import sandbox
+    from test_execution import GOOD, fixer, local_runner
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    monkeypatch.setattr(sandbox, "run_tests", local_runner)
+    demo = Path(__file__).parents[1] / "evals" / "demo_bug"
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    proj = allowed / "proj"
+    shutil.copytree(demo, proj, ignore=shutil.ignore_patterns("__pycache__"))
+    (proj / "pytest.ini").write_text("[pytest]\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_MODEL": "fake-fix", "FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: fixer([GOOD])),
+    )
+    monkeypatch.setenv("FORGEMIND_ALLOWED_FOLDERS", str(allowed))
+    client = TestClient(create_app(service))
+
+    # Unlisted folder refused.
+    assert client.post("/api/fixes/propose", json={"folder": str(outside)}).status_code == 403
+
+    # Allowed folder creates a recorded fix run without editing files.
+    original = (proj / "capacity.py").read_bytes()
+    resp = client.post("/api/fixes/propose", json={"folder": str(proj), "project": "demo"})
+    assert resp.status_code == 202
+    run_id = resp.json()["run_id"]
+    run = wait(client, run_id)
+    assert run["status"] == "succeeded" and (proj / "capacity.py").read_bytes() == original
+    dhash = run["record"]["diff_hash"]
+
+    # Request one-time code: code is printed server-side ONLY, never in JSON response.
+    capsys.readouterr()
+    req = client.post(f"/api/fixes/{run_id}/request-code", json={})
+    assert req.status_code == 200
+    body = req.json()
+    assert body["diff_hash"] == dhash and "code" not in body
+    assert "+    return workers * int(" in body["diff"]
+    printed = capsys.readouterr().out
+    match = re.search(r"code=([A-Za-z0-9_-]+)", printed)
+    assert match, f"approval code not printed: {printed}"
+    code = match.group(1)
+
+    # Wrong code or mismatched diff_hash refused without changing files.
+    assert client.post(f"/api/fixes/{run_id}/apply",
+                       json={"diff_hash": dhash, "code": "wrong-code"}).status_code == 403
+    assert client.post(f"/api/fixes/{run_id}/apply",
+                       json={"diff_hash": "0" * 64, "code": code}).status_code == 409
+    assert (proj / "capacity.py").read_bytes() == original
+
+    # Valid hash + one-time code applies fix and records fix-apply.
+    applied = client.post(f"/api/fixes/{run_id}/apply",
+                          json={"diff_hash": dhash, "code": code})
+    assert applied.status_code == 200 and local_runner(proj).passed
+    assert any(r["workflow"] == "fix-apply" for r in store.recent(10))
+
+    # Reusing the same run/code is refused.
+    assert client.post(f"/api/fixes/{run_id}/apply",
+                       json={"diff_hash": dhash, "code": code}).status_code == 409

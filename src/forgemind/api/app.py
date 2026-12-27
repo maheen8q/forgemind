@@ -2,10 +2,16 @@
 
 There is no login, so the server is for this computer only: it refuses other Host names
 (DNS rebinding) and cross-origin writes (a web page you visit cannot start runs).
+Browser fix approval additionally requires FORGEMIND_ALLOWED_FOLDERS, exact diff_hash,
+and a single-use approval code printed only to the server terminal.
 """
 
 import asyncio
 import json
+import os
+import secrets
+import threading
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -18,6 +24,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import memory
 from ..core import workflows
 from ..core.runs import DONE, RunService, RunStore
+from ..execution import fix
+from ..execution.__main__ import load_proposal, record_apply
+from ..execution.tasks import STATUSES, TaskStore
 from ..hackathon import graph as session_graph
 from ..hackathon.schemas import StageName
 from ..hackathon.store import SessionStore
@@ -26,6 +35,7 @@ from ..memory.store import KINDS
 
 LOCAL_HOSTS = ["127.0.0.1", "localhost", "testserver"]
 UI = Path(__file__).parent / "static"  # built from web/
+CODE_TTL_SECONDS = 600
 
 
 class StartRun(BaseModel):
@@ -47,7 +57,7 @@ class FromRun(BaseModel):
 class NewSession(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     project: str = Field(min_length=1, max_length=100)
-    idea: str = Field('', max_length=50_000)
+    idea: str = Field("", max_length=50_000)
 
 
 class AttachRun(BaseModel):
@@ -61,9 +71,60 @@ class RunStage(BaseModel):
     inputs: dict
 
 
+class TaskStatusBody(BaseModel):
+    status: Literal[STATUSES]
+
+
+class ProposeFixBody(BaseModel):
+    folder: str = Field(min_length=1, max_length=500)
+    project: str | None = Field(default=None, max_length=100)
+
+
+class ApplyFixBody(BaseModel):
+    diff_hash: str = Field(min_length=64, max_length=64)
+    code: str = Field(min_length=4, max_length=64)
+
+
+def _allowed_roots() -> list[Path]:
+    raw = os.getenv("FORGEMIND_ALLOWED_FOLDERS", "")
+    roots: list[Path] = []
+    # Split on semicolon or comma only (Windows drive letters contain ':').
+    for chunk in raw.replace(";", ",").split(","):
+        text = chunk.strip()
+        if text:
+            try:
+                p = Path(text).resolve()
+                if p.is_dir():
+                    roots.append(p)
+            except OSError:
+                continue
+    return roots
+
+
+def _check_allowed(raw_folder: str) -> Path:
+    roots = _allowed_roots()
+    if not roots:
+        raise HTTPException(
+            403,
+            "browser fixes are disabled: set FORGEMIND_ALLOWED_FOLDERS to allow-listed directories",
+        )
+    try:
+        candidate = Path(raw_folder).resolve()
+    except OSError:
+        raise HTTPException(403, "folder is not in FORGEMIND_ALLOWED_FOLDERS") from None
+    if not candidate.is_dir():
+        raise HTTPException(422, "folder does not exist")
+    if not any(candidate == r or r in candidate.parents for r in roots):
+        raise HTTPException(403, "folder is not in FORGEMIND_ALLOWED_FOLDERS")
+    return candidate
+
+
 def create_app(service: RunService | None = None) -> FastAPI:
     service = service or RunService(RunStore(memory.default_path()))
     service.store.close_orphans()
+    pending_codes: dict[str, tuple[str, str, float]] = {}
+    code_lock = threading.Lock()
+
     app = FastAPI(title="ForgeMind", version="0.3.0")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
 
@@ -82,6 +143,9 @@ def create_app(service: RunService | None = None) -> FastAPI:
     def store() -> memory.Store:
         return memory.Store(memory.default_path())
 
+    def tasks_store() -> TaskStore:
+        return TaskStore(memory.default_path())
+
     def run_or_404(run_id: str) -> dict:
         row = service.store.get(run_id)
         if not row:
@@ -90,8 +154,16 @@ def create_app(service: RunService | None = None) -> FastAPI:
 
     @app.get("/api/workflows")
     def list_workflows():
-        return [{"name": w.name, "title": w.title, "inputs": w.inputs.model_json_schema()}
-                for w in workflows.REGISTRY.values()]
+        return [
+            {
+                "name": w.name,
+                "title": w.title,
+                "read_only": w.read_only,
+                "requires_approval": w.requires_approval,
+                "inputs": w.inputs.model_json_schema(),
+            }
+            for w in workflows.REGISTRY.values()
+        ]
 
     @app.post("/api/runs", status_code=202)
     def start_run(body: StartRun):
@@ -100,7 +172,7 @@ def create_app(service: RunService | None = None) -> FastAPI:
                 str(body.inputs.get("target", ""))):
             raise HTTPException(422, "the API accepts GitHub URLs only")
         if body.workflow == "fix":
-            raise HTTPException(422, "fix runs from the command line")
+            raise HTTPException(422, "fix runs from the command line or /api/fixes/propose")
         try:
             return {"run_id": service.submit(body.workflow, body.inputs)}
         except ValidationError as exc:
@@ -130,7 +202,7 @@ def create_app(service: RunService | None = None) -> FastAPI:
 
     @app.get("/api/runs/{run_id}/events")
     async def stream_events(run_id: str, request: Request):
-        """Server-sent events: one per finished step, then the final status."""
+        """Typed SSE: stage | tool_call | error events, then end with is_error."""
         run_or_404(run_id)
         last = request.headers.get("last-event-id", "0")
         seen = int(last) if last.isdigit() else 0
@@ -141,9 +213,12 @@ def create_app(service: RunService | None = None) -> FastAPI:
                 status = service.store.get(run_id)["status"]  # read before the events
                 for e in service.store.events(run_id, after=seen):
                     seen = e["seq"]
-                    yield f"id: {seen}\nevent: stage\ndata: {json.dumps(e)}\n\n"
+                    kind = e.get("kind") or "stage"
+                    payload = {**e, "is_error": kind == "error"}
+                    yield f"id: {seen}\nevent: {kind}\ndata: {json.dumps(payload)}\n\n"
                 if status in DONE:
-                    yield f"event: end\ndata: {json.dumps({'status': status})}\n\n"
+                    end_data = {"status": status, "is_error": status in ("failed", "interrupted")}
+                    yield f"event: end\ndata: {json.dumps(end_data)}\n\n"
                     return
                 await asyncio.sleep(0.5)
 
@@ -192,6 +267,125 @@ def create_app(service: RunService | None = None) -> FastAPI:
             raise HTTPException(404, str(exc)) from None
         return {"forgotten": entry_id}
 
+    # --- Tasks API ---
+    @app.get("/api/tasks/projects")
+    def list_task_projects():
+        ts = tasks_store()
+        with ts._db() as db:
+            rows = db.execute("SELECT DISTINCT project FROM tasks ORDER BY project").fetchall()
+        return [r[0] for r in rows]
+
+    @app.get("/api/tasks")
+    def list_tasks(project: str):
+        return [t.model_dump() for t in tasks_store().tasks(project)]
+
+    @app.patch("/api/tasks/{task_id}")
+    def update_task_status(task_id: int, body: TaskStatusBody):
+        try:
+            tasks_store().set_status(task_id, body.status)
+        except ValueError as exc:
+            msg = str(exc)
+            code = 404 if msg.startswith("no task ") else 409
+            raise HTTPException(code, msg) from None
+        return {"id": task_id, "status": body.status}
+
+    # --- Allow-listed fix approval API (hash + server-printed one-time code) ---
+    @app.get("/api/fixes/allowed-folders")
+    def allowed_folders():
+        return [str(p) for p in _allowed_roots()]
+
+    @app.get("/api/fixes")
+    def list_fixes(limit: int = 50):
+        rows = [r for r in service.store.recent(max(1, min(limit, 200))) if r["workflow"] == "fix"]
+        items: list[dict] = []
+        for summary_row in rows:
+            full = service.store.get(summary_row["id"]) or summary_row
+            rec = json.loads(full["record"]) if full.get("record") else {}
+            prop = rec.get("proposal") or {}
+            applied = any(e["stage"] == "applied" for e in service.store.events(full["id"]))
+            items.append({
+                "run_id": full["id"],
+                "status": full["status"],
+                "project": full.get("project"),
+                "created_at": full["created_at"],
+                "root": rec.get("root"),
+                "passed": rec.get("passed"),
+                "diff_hash": rec.get("diff_hash"),
+                "applied": applied,
+                "diagnosis": prop.get("diagnosis"),
+                "error": full.get("error"),
+            })
+        return items
+
+    @app.post("/api/fixes/propose", status_code=202)
+    def propose_fix_api(body: ProposeFixBody):
+        folder = _check_allowed(body.folder)
+        inputs: dict = {"folder": str(folder)}
+        if body.project:
+            inputs["project"] = body.project
+        try:
+            return {"run_id": service.submit("fix", inputs)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/fixes/{run_id}/request-code")
+    def request_fix_code(run_id: str):
+        run_or_404(run_id)
+        try:
+            proposal, expected_hash, _ = load_proposal(run_id, service.store)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        _check_allowed(proposal.root)
+        try:
+            actual_diff = fix.preview(proposal, expected_hash)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        code = secrets.token_urlsafe(9)
+        with code_lock:
+            pending_codes[run_id] = (code, expected_hash, time.monotonic() + CODE_TTL_SECONDS)
+        # Printed ONLY on the server terminal — never returned in HTTP response.
+        print(f"[ForgeMind approval] run={run_id} diff={expected_hash[:12]} code={code}",
+              flush=True)
+        return {
+            "run_id": run_id,
+            "diff_hash": expected_hash,
+            "diff": actual_diff,
+            "root": proposal.root,
+            "expires_in_seconds": CODE_TTL_SECONDS,
+        }
+
+    @app.post("/api/fixes/{run_id}/apply")
+    def apply_fix_api(run_id: str, body: ApplyFixBody):
+        run_or_404(run_id)
+        try:
+            proposal, expected_hash, source_run_id = load_proposal(run_id, service.store)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        _check_allowed(proposal.root)
+        if body.diff_hash != expected_hash:
+            raise HTTPException(409, "diff_hash does not match the recorded proposal")
+        with code_lock:
+            entry = pending_codes.get(run_id)
+            if not entry:
+                raise HTTPException(403, "no pending approval code; request a code first")
+            stored_code, stored_hash, expires_at = entry
+            if time.monotonic() > expires_at:
+                pending_codes.pop(run_id, None)
+                raise HTTPException(403, "approval code expired; request a new code")
+            if body.diff_hash != stored_hash or not secrets.compare_digest(
+                    body.code.strip(), stored_code):
+                raise HTTPException(403, "invalid approval code")
+            pending_codes.pop(run_id, None)
+        try:
+            shown = fix.preview(proposal, expected_hash)
+            changed = fix.apply(proposal, expected_hash)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        apply_id = record_apply(service.store, proposal, changed, fix.diff_hash(shown),
+                                run_id, source_run_id)
+        return {"run_id": run_id, "apply_id": apply_id, "changed": changed}
+
+    # --- Hackathon session orchestration API ---
     def sessions() -> SessionStore:
         return SessionStore(service.store.path)
 
@@ -234,11 +428,11 @@ def create_app(service: RunService | None = None) -> FastAPI:
     @app.post("/api/sessions/{session_id}/run-stage", status_code=202)
     def run_session_stage(session_id: str, body: RunStage):
         session_or_404(session_id)
-        if body.stage == "repository" and not workflows.is_remote_target(
+        if body.stage in ("repository", "opensource") and not workflows.is_remote_target(
                 str(body.inputs.get("target", ""))):
             raise HTTPException(422, "the API accepts GitHub URLs only")
         if body.stage == "fix":
-            raise HTTPException(422, "fix runs from the command line")
+            raise HTTPException(422, "fix runs from the command line or /api/fixes/propose")
         try:
             inputs, used_ids = session_graph.prepare_stage_inputs(
                 body.stage, body.inputs, session_id, sessions(), service.store

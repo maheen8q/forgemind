@@ -1,5 +1,12 @@
 export type Status = "queued" | "running" | "succeeded" | "failed" | "interrupted";
 
+export interface WorkflowInfo {
+  name: string;
+  title: string;
+  read_only: boolean;
+  requires_approval: boolean;
+}
+
 export interface RunSummary {
   id: string;
   workflow: string;
@@ -12,6 +19,17 @@ export interface RunSummary {
 
 export interface Evidence { kind: string; detail: string; verified: boolean }
 
+export interface EvidenceItem {
+  id: string;
+  run_id: string;
+  workflow: string;
+  kind: string;
+  detail: string;
+  source: string;
+  verified: boolean;
+  support: string | null;
+}
+
 export interface Finding {
   id: string;
   title: string;
@@ -23,14 +41,48 @@ export interface Finding {
   evidence?: Evidence[];
 }
 
+export interface RunEvent {
+  seq: number;
+  stage: string;
+  at: string;
+  kind?: string;
+  duration_ms?: number | null;
+  payload?: Record<string, unknown> | null;
+}
+
+export interface YieldStats {
+  raw_hits: number;
+  sources_selected: number;
+  claims_drafted: number;
+  claims_capped: number;
+  rejected_by_reason: Record<string, number>;
+  usable_claims: number;
+}
+
 export interface Run extends RunSummary {
   markdown: string | null;
   record: {
     findings?: unknown[];
     checks?: Evidence[];
+    commit?: string | null;
+    model_calls?: { step: string; model: string }[];
+    yield_stats?: YieldStats;
     report?: { verdict: string; summary: string; changes: string[] } | null;
+    stage?: string;
+    topic?: string;
+    question?: string;
+    focus?: string;
+    hint?: string;
+    user_answer?: string | null;
+    feedback?: {
+      assessment: "strong" | "partial" | "needs_work";
+      what_you_got_right: string[];
+      gaps: string[];
+      explanation: string;
+      follow_up: string;
+    } | null;
   } | null;
-  events: { seq: number; stage: string; at: string }[];
+  events: RunEvent[];
 }
 
 export interface Entry {
@@ -40,6 +92,75 @@ export interface Entry {
   text: string;
   status: "proposed" | "active" | "superseded";
   origin: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  name: string;
+  project: string;
+  idea: string;
+  created_at: string;
+}
+
+export interface AttachedRun {
+  seq: number;
+  session_id: string;
+  stage: string;
+  run_id: string;
+  input_run_ids: string[];
+  attached_at: string;
+  status: string;
+  summary: string | null;
+  error: string | null;
+  stale: boolean;
+  stale_reason: string | null;
+  superseded: boolean;
+}
+
+export interface Suggestion {
+  stage: string;
+  reason: string;
+  based_on_run_ids: string[];
+}
+
+export interface SessionView {
+  session: SessionInfo;
+  runs: AttachedRun[];
+  latest_by_stage: Record<string, AttachedRun>;
+  stale_runs: AttachedRun[];
+  suggestions: Suggestion[];
+  evidence: EvidenceItem[];
+}
+
+export interface TaskItem {
+  id: number;
+  project: string;
+  title: string;
+  acceptance: string;
+  status: "todo" | "doing" | "done";
+  depends_on: number[];
+  hours: number | null;
+}
+
+export interface FixSummary {
+  run_id: string;
+  status: Status;
+  project: string | null;
+  created_at: string;
+  root: string | null;
+  passed: boolean | null;
+  diff_hash: string | null;
+  applied: boolean;
+  diagnosis: string | null;
+  error: string | null;
+}
+
+export interface FixPreview {
+  run_id: string;
+  diff_hash: string;
+  diff: string;
+  root: string;
+  expires_in_seconds: number;
 }
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -53,7 +174,7 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
     const detail = data?.detail;
     throw new Error(
       Array.isArray(detail)
-        ? detail.map((d) => `${d.loc?.join(".")}: ${d.msg}`).join("; ")
+        ? detail.map((d: { loc?: string[]; msg?: string }) => `${d.loc?.join(".")}: ${d.msg}`).join("; ")
         : detail ?? `request failed (${response.status})`,
     );
   }
@@ -61,6 +182,7 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
 }
 
 export const api = {
+  workflows: () => request<WorkflowInfo[]>("/workflows"),
   runs: () => request<RunSummary[]>("/runs"),
   run: (id: string) => request<Run>(`/runs/${encodeURIComponent(id)}`),
   start: (workflow: string, inputs: object) =>
@@ -70,6 +192,29 @@ export const api = {
   propose: (run_id: string) => request<{ proposed: number[] }>("/memory/propose", "POST", { run_id }),
   approve: (id: number) => request(`/memory/${id}/approve`, "POST", {}),
   forget: (id: number) => request(`/memory/${id}`, "DELETE"),
+  sessions: () => request<SessionView[]>("/sessions"),
+  createSession: (body: { name: string; project: string; idea?: string }) =>
+    request<SessionView>("/sessions", "POST", body),
+  attachRun: (sid: string, body: { stage: string; run_id: string; input_run_ids?: string[] }) =>
+    request<SessionView>(`/sessions/${encodeURIComponent(sid)}/attach`, "POST", body),
+  runStage: (sid: string, body: { stage: string; inputs: object }) =>
+    request<{ run_id: string; input_run_ids: string[] }>(
+      `/sessions/${encodeURIComponent(sid)}/run-stage`, "POST", body,
+    ),
+  taskProjects: () => request<string[]>("/tasks/projects"),
+  tasks: (project: string) => request<TaskItem[]>(`/tasks?project=${encodeURIComponent(project)}`),
+  setTaskStatus: (id: number, status: TaskItem["status"]) =>
+    request<{ id: number; status: string }>(`/tasks/${id}`, "PATCH", { status }),
+  allowedFolders: () => request<string[]>("/fixes/allowed-folders"),
+  fixes: () => request<FixSummary[]>("/fixes"),
+  proposeFix: (folder: string, project?: string) =>
+    request<{ run_id: string }>("/fixes/propose", "POST", project ? { folder, project } : { folder }),
+  requestFixCode: (runId: string) =>
+    request<FixPreview>(`/fixes/${encodeURIComponent(runId)}/request-code`, "POST", {}),
+  applyFix: (runId: string, diff_hash: string, code: string) =>
+    request<{ run_id: string; apply_id: string; changed: string[] }>(
+      `/fixes/${encodeURIComponent(runId)}/apply`, "POST", { diff_hash, code },
+    ),
 };
 
 export const isDone = (s: Status) => s !== "queued" && s !== "running";

@@ -33,7 +33,10 @@ CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
     at TEXT NOT NULL,
-    stage TEXT NOT NULL
+    stage TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'stage',
+    duration_ms INTEGER,
+    payload TEXT
 );
 CREATE INDEX IF NOT EXISTS events_run ON events (run_id, seq);
 """
@@ -55,8 +58,15 @@ def redact(text: str, env) -> str:
 class RunStore:
     def __init__(self, path: Path | str):
         self.path = Path(path)
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, db:
             db.executescript(SCHEMA)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(events)").fetchall()}
+            if "kind" not in cols:
+                db.execute("ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'stage'")
+            if "duration_ms" not in cols:
+                db.execute("ALTER TABLE events ADD COLUMN duration_ms INTEGER")
+            if "payload" not in cols:
+                db.execute("ALTER TABLE events ADD COLUMN payload TEXT")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -82,9 +92,14 @@ class RunStore:
     def start(self, job: str) -> None:
         self._write("UPDATE runs SET status='running' WHERE id=?", (job,))
 
-    def event(self, job: str, stage: str) -> None:
-        self._write("INSERT INTO events (run_id, at, stage) VALUES (?, ?, ?)",
-                    (job, _now(), stage))
+    def event(self, job: str, stage: str, *, kind: str = "stage",
+              duration_ms: int | None = None, payload: dict | None = None) -> None:
+        raw_payload = json.dumps(payload) if payload is not None else None
+        self._write(
+            "INSERT INTO events (run_id, at, stage, kind, duration_ms, payload) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (job, _now(), stage, kind, duration_ms, raw_payload),
+        )
 
     def succeed(self, job: str, outcome: Outcome) -> None:
         self._write(
@@ -106,9 +121,17 @@ class RunStore:
             "error FROM runs ORDER BY created_at DESC, id DESC LIMIT ?", (limit,))
 
     def events(self, job: str, after: int = 0) -> list[dict]:
-        return self._read(
-            "SELECT seq, at, stage FROM events WHERE run_id=? AND seq>? ORDER BY seq",
+        rows = self._read(
+            "SELECT seq, at, stage, kind, duration_ms, payload "
+            "FROM events WHERE run_id=? AND seq>? ORDER BY seq",
             (job, after))
+        for r in rows:
+            if r.get("payload"):
+                try:
+                    r["payload"] = json.loads(r["payload"])
+                except (TypeError, ValueError):
+                    r["payload"] = None
+        return rows
 
     def close_orphans(self) -> None:
         """API runs cut off by a restart can never finish."""
@@ -152,7 +175,9 @@ class RunService:
             outcome = spec.run(inputs, ctx)
         except BaseException as exc:
             status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
-            self.store.fail(job, redact(f"{type(exc).__name__}: {exc}", ctx.env), status)
+            msg = redact(f"{type(exc).__name__}: {exc}", ctx.env)
+            self.store.event(job, "error", kind="error", payload={"message": msg})
+            self.store.fail(job, msg, status)
             raise
         calls = ctx.model_calls()
         if calls:
