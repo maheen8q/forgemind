@@ -1,5 +1,7 @@
 import { type FormEvent, useState } from "react";
-import { api } from "./api";
+import { api, type RunSummary } from "./api";
+import { IconArrowRight } from "./icons";
+import { RecentRuns } from "./RecentRuns";
 
 interface Field {
   name: string;
@@ -64,20 +66,28 @@ const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = 
   },
 };
 
-export function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
+export function NewRun({
+  onStarted,
+  runs = [],
+}: {
+  onStarted: (id: string) => void;
+  runs?: RunSummary[];
+}) {
   const [workflow, setWorkflow] = useState("scrutiny");
   const [values, setValues] = useState<Record<string, string>>({});
   const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const form = FORMS[workflow];
 
+  const form = FORMS[workflow];
   const value = (f: Field) => values[workflow + f.name] ?? f.default ?? "";
-  const set = (f: Field, v: string) => setValues((old) => ({ ...old, [workflow + f.name]: v }));
+  const set = (f: Field, v: string) =>
+    setValues((old) => ({ ...old, [workflow + f.name]: v }));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    setError(""); setBusy(true);
+    setError("");
+    setBusy(true);
     const inputs: Record<string, unknown> = {};
     for (const f of form.fields) {
       if (f.type === "check") {
@@ -86,9 +96,12 @@ export function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
       }
       const raw = value(f).trim();
       if (!raw) continue;
-      inputs[f.name] = f.type === "number" ? Number(raw)
-        : f.name === "skills" ? raw.split(",").map((s) => s.trim()).filter(Boolean)
-        : raw;
+      inputs[f.name] =
+        f.type === "number"
+          ? Number(raw)
+          : f.name === "skills"
+            ? raw.split(",").map((s) => s.trim()).filter(Boolean)
+            : raw;
     }
     try {
       onStarted((await api.start(workflow, inputs)).run_id);
@@ -99,42 +112,86 @@ export function NewRun({ onStarted }: { onStarted: (id: string) => void }) {
   }
 
   return (
-    <div className="card">
-      <h2>New run</h2>
-      <div className="tabs">
-        {Object.entries(FORMS).map(([name, spec]) => (
-          <button type="button" key={name} className={name === workflow ? "on" : ""}
-                  onClick={() => { setWorkflow(name); setError(""); }}>
-            {spec.title.split(" (")[0]}
-          </button>
-        ))}
-      </div>
-      <p className="muted">{form.cost}</p>
-      <form onSubmit={submit}>
-        {form.fields.map((f) => f.type === "check" ? (
-          <label key={workflow + f.name} className="check-row">
-            <input type="checkbox" checked={Boolean(checks[workflow + f.name])}
-                   onChange={(e) => setChecks((old) => ({ ...old, [workflow + f.name]: e.target.checked }))} />
-            <span>{f.label}</span>
-          </label>
-        ) : (
-          <label key={workflow + f.name}>
-            <span>{f.label}</span>
-            {f.type === "area" ? (
-              <textarea required={f.required} value={value(f)} onChange={(e) => set(f, e.target.value)} />
-            ) : f.type === "select" ? (
-              <select value={value(f)} onChange={(e) => set(f, e.target.value)}>
-                {f.options!.map((o) => <option key={o}>{o}</option>)}
-              </select>
+    <div>
+      <header className="page-head">
+        <p className="page-kicker">Workflow runner</p>
+        <h1 className="page-title">Start a new run</h1>
+        <p className="page-sub">
+          Launch an independent ForgeMind workflow for scrutiny, rules, research, repo analysis, or planning.
+        </p>
+      </header>
+
+      <div className="card">
+        <div className="tabs">
+          {Object.entries(FORMS).map(([name, spec]) => (
+            <button
+              type="button"
+              key={name}
+              className={name === workflow ? "on" : ""}
+              onClick={() => {
+                setWorkflow(name);
+                setError("");
+              }}
+            >
+              {spec.title.split(" (")[0]}
+            </button>
+          ))}
+        </div>
+
+        <div className="card-header">
+          <h2>{form.title}</h2>
+          <p className="card-desc">{form.cost}</p>
+        </div>
+
+        <form onSubmit={submit}>
+          {form.fields.map((f) =>
+            f.type === "check" ? (
+              <label key={workflow + f.name} className="check-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(checks[workflow + f.name])}
+                  onChange={(e) =>
+                    setChecks((old) => ({ ...old, [workflow + f.name]: e.target.checked }))
+                  }
+                />
+                <span>{f.label}</span>
+              </label>
             ) : (
-              <input type={f.type} step={f.type === "number" ? "any" : undefined}
-                     required={f.required} value={value(f)} onChange={(e) => set(f, e.target.value)} />
-            )}
-          </label>
-        ))}
-        {error && <p className="error">{error}</p>}
-        <button className="primary" disabled={busy}>{busy ? "Starting…" : "Run"}</button>
-      </form>
+              <label key={workflow + f.name}>
+                <span>{f.label}</span>
+                {f.type === "area" ? (
+                  <textarea
+                    required={f.required}
+                    value={value(f)}
+                    onChange={(e) => set(f, e.target.value)}
+                  />
+                ) : f.type === "select" ? (
+                  <select value={value(f)} onChange={(e) => set(f, e.target.value)}>
+                    {f.options!.map((o) => (
+                      <option key={o}>{o}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type={f.type}
+                    step={f.type === "number" ? "any" : undefined}
+                    required={f.required}
+                    value={value(f)}
+                    onChange={(e) => set(f, e.target.value)}
+                  />
+                )}
+              </label>
+            ),
+          )}
+          {error && <p className="error">{error}</p>}
+          <button className="primary" disabled={busy}>
+            <span>{busy ? "Starting…" : "Start run"}</span>
+            {!busy && <IconArrowRight />}
+          </button>
+        </form>
+      </div>
+
+      <RecentRuns runs={runs} onOpenRun={onStarted} />
     </div>
   );
 }

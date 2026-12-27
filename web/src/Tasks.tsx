@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type TaskItem } from "./api";
+import { StatusBadge } from "./icons";
 
 export function Tasks() {
   const [projects, setProjects] = useState<string[]>([]);
@@ -8,23 +9,30 @@ export function Tasks() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api.taskProjects().then((ps) => {
-      setProjects(ps);
-      if (ps.length > 0) setProject((cur) => cur || ps[0]);
-    }, (e) => setError(e.message));
+    api.taskProjects().then(
+      (ps) => {
+        setProjects(ps);
+        if (ps.length > 0) setProject((cur) => cur || ps[0]);
+      },
+      (e) => setError(e.message),
+    );
   }, []);
 
   const loadTasks = (p: string) =>
     p ? api.tasks(p).then(setTasks, (e) => setError(e.message)) : Promise.resolve();
 
-  useEffect(() => { loadTasks(project); }, [project]);
+  useEffect(() => {
+    loadTasks(project);
+  }, [project]);
 
   async function setStatus(id: number, status: TaskItem["status"]) {
     setError("");
     try {
       await api.setTaskStatus(id, status);
       await loadTasks(project);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
 
   const doneIds = new Set(tasks.filter((t) => t.status === "done").map((t) => t.id));
@@ -32,48 +40,94 @@ export function Tasks() {
 
   return (
     <div>
+      <header className="page-head">
+        <p className="page-kicker">Execution board</p>
+        <h1 className="page-title">Tasks & dependencies</h1>
+        <p className="page-sub">
+          Track planned tasks, dependency readiness, and estimated person-hours by project.
+        </p>
+      </header>
+
       <div className="card">
-        <h2>Tasks & dependencies</h2>
+        <div className="row">
+          <div>
+            <h2>Project plans</h2>
+            {totalHours > 0 && (
+              <p className="card-desc">
+                Total estimated effort: <strong className="mono">{totalHours}h</strong>
+              </p>
+            )}
+          </div>
+        </div>
         {projects.length === 0 ? (
-          <p className="muted">No plans saved yet. Run the Plan workflow from New run or a session.</p>
+          <p className="muted" style={{ marginBottom: 0 }}>
+            No plans saved yet. Run the Plan workflow from New run or a session.
+          </p>
         ) : (
-          <div className="tabs">
+          <div className="tabs" style={{ marginTop: 14, marginBottom: 0 }}>
             {projects.map((p) => (
-              <button type="button" key={p} className={p === project ? "on" : ""}
-                      onClick={() => setProject(p)}>{p}</button>
+              <button
+                type="button"
+                key={p}
+                className={p === project ? "on" : ""}
+                onClick={() => setProject(p)}
+              >
+                {p}
+              </button>
             ))}
           </div>
         )}
-        {totalHours > 0 && <p className="muted">Total estimated hours: <strong>{totalHours}h</strong></p>}
         {error && <p className="error">{error}</p>}
       </div>
 
       {tasks.length > 0 && (
-        <div className="card">
+        <div className="table-card">
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>ID</th><th>Task</th><th>Deps</th><th>Hours</th><th>Status</th><th>Update</th></tr>
+                <tr>
+                  <th>ID</th>
+                  <th>Task</th>
+                  <th>Deps</th>
+                  <th>Hours</th>
+                  <th>Status</th>
+                  <th>Update</th>
+                </tr>
               </thead>
               <tbody>
                 {tasks.map((t) => {
-                  const ready = t.status === "todo" && t.depends_on.every((d) => doneIds.has(d));
+                  const ready =
+                    t.status === "todo" && t.depends_on.every((d) => doneIds.has(d));
                   return (
                     <tr key={t.id}>
                       <td className="mono">{t.id}</td>
                       <td>
                         <strong>{t.title}</strong>{" "}
                         {ready && <span className="badge ok">ready</span>}
-                        <div className="muted">Done when: {t.acceptance}</div>
+                        <div className="muted" style={{ marginTop: 2 }}>
+                          Done when: {t.acceptance}
+                        </div>
                       </td>
-                      <td className="mono muted">{t.depends_on.length ? t.depends_on.join(", ") : "—"}</td>
+                      <td className="mono muted">
+                        {t.depends_on.length ? t.depends_on.join(", ") : "—"}
+                      </td>
                       <td className="mono">{t.hours != null ? `${t.hours}h` : "—"}</td>
-                      <td><span className={`badge ${t.status}`}>{t.status}</span></td>
-                      <td className="actions">
-                        {(["todo", "doing", "done"] as const).map((st) => (
-                          <button key={st} className="sm" disabled={t.status === st}
-                                  onClick={() => setStatus(t.id, st)}>{st}</button>
-                        ))}
+                      <td>
+                        <StatusBadge status={t.status} />
+                      </td>
+                      <td>
+                        <div className="actions">
+                          {(["todo", "doing", "done"] as const).map((st) => (
+                            <button
+                              key={st}
+                              className="sm"
+                              disabled={t.status === st}
+                              onClick={() => setStatus(t.id, st)}
+                            >
+                              {st}
+                            </button>
+                          ))}
+                        </div>
                       </td>
                     </tr>
                   );
