@@ -43,7 +43,7 @@ def wait(client, run_id):
 def test_registry_lists_every_workflow(make):
     client = TestClient(create_app(make()))
     listed = client.get("/api/workflows").json()
-    assert [w["name"] for w in listed] == ["scrutiny", "research", "repository", "rulebook", "plan", "fix", "mentor"]
+    assert [w["name"] for w in listed] == ["scrutiny", "research", "repository", "rulebook", "plan", "fix", "mentor", "opensource"]
     assert "proposal" in listed[0]["inputs"]["properties"]
 
 
@@ -85,6 +85,7 @@ def test_bad_requests_are_refused(make):
     assert post("scrutiny", {**SCRUTINY, "memebrs": 3}).status_code == 422
     assert post("repository", {"target": "C:/Users/me", "question": "keys?"}).status_code == 422
     assert post("fix", {"folder": "C:/Users/me"}).status_code == 422
+    assert post("opensource", {"target": "C:/Users/me", "issue_text": "bug"}).status_code == 422
     dotted = {"target": "https://github.com/../..", "question": "keys?"}
     assert post("repository", dotted).status_code == 422
     assert client.get("/api/runs/missing").status_code == 404

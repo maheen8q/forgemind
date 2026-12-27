@@ -96,7 +96,7 @@ def create_app(service: RunService | None = None) -> FastAPI:
     @app.post("/api/runs", status_code=202)
     def start_run(body: StartRun):
         # A caller of the API must not be able to read arbitrary folders on this computer.
-        if body.workflow == "repository" and not workflows.is_remote_target(
+        if body.workflow in ("repository", "opensource") and not workflows.is_remote_target(
                 str(body.inputs.get("target", ""))):
             raise HTTPException(422, "the API accepts GitHub URLs only")
         if body.workflow == "fix":

@@ -146,4 +146,21 @@ def extract_evidence(run_row: dict[str, Any]) -> list[EvidenceItem]:
                 support="pass" if passed else "fail",
             ))
 
+    elif workflow == "opensource":
+        commit = record.get("commit")
+        at = f"@{str(commit)[:10]}" if commit else ""
+        for i, c in enumerate(record.get("citations") or [], 1):
+            path = str(c.get("path") or "")
+            line = c.get("line")
+            where = f"{path}:{line}{at}" if line is not None else f"{path}{at}"
+            items.append(EvidenceItem(
+                id=f"OC{i}",
+                run_id=run_id,
+                workflow=workflow,
+                kind="citation",
+                detail=str(c.get("why") or ""),
+                source=where,
+                verified=bool(c.get("verified")),
+            ))
+
     return items

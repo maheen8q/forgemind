@@ -21,6 +21,10 @@ from ..execution.tasks import TaskStore
 from ..graph import build_graph, initial_state
 from ..mentor.graph import build_mentor_graph
 from ..mentor.graph import initial_state as mentor_state
+from ..opensource.graph import build_opensource_graph
+from ..opensource.graph import initial_state as opensource_state
+from ..opensource.issues import fetch_issue, parse_issue_url, repo_url_for
+from ..opensource.schemas import IssueData
 from ..repo.graph import build_repo_graph
 from ..repo.graph import initial_state as repo_state
 from ..repo.report import markdown as repo_markdown
@@ -475,5 +479,113 @@ def run_mentor(inputs: MentorInputs, ctx: Context) -> Outcome:
     return Outcome(run_id, "mentor", f"Feedback: {fb.assessment}",
                    "\n".join(lines) + "\n" + footer, saved)
 
+
+class OpenSourceInputs(Inputs):
+    target: str = Field(
+        min_length=1, max_length=500,
+        description="GitHub issue URL, or GitHub repo URL / local folder (CLI) with issue_text",
+    )
+    issue_text: str = Field("", max_length=20_000, description="Pasted issue text (optional)")
+    ref: str | None = None
+
+
+@register("opensource", "Open-source contribution plan", OpenSourceInputs)
+def run_opensource(inputs: OpenSourceInputs, ctx: Context) -> Outcome:
+    parsed_issue = parse_issue_url(inputs.target)
+    if parsed_issue is not None:
+        owner, repo_name, _ = parsed_issue
+        repo_target = repo_url_for(owner, repo_name)
+        if inputs.issue_text.strip():
+            issue = IssueData(
+                url=inputs.target, repo_url=repo_target, number=parsed_issue[2],
+                title=f"Issue #{parsed_issue[2]}", body=inputs.issue_text.strip(),
+            )
+        else:
+            ctx.emit("fetch_issue")
+            with ctx.http() as client:
+                issue = fetch_issue(inputs.target, client, ctx.env.get("GITHUB_TOKEN") or None)
+    else:
+        if not inputs.issue_text.strip():
+            raise ValueError("give a GitHub issue URL, or pass issue_text with a repository target")
+        repo_target = inputs.target
+        issue = IssueData(
+            repo_url=repo_target if is_remote_target(repo_target) else "",
+            title=inputs.issue_text.strip().splitlines()[0][:120],
+            body=inputs.issue_text.strip(),
+        )
+
+    ctx.emit("clone")
+    folder = fetch(repo_target, inputs.ref, ctx.workdir / "repos")
+    commit = head_commit(folder) if is_remote_target(repo_target) else None
+    if commit:
+        ctx.emit(f"commit {commit[:10]}")
+    repo = Repo(folder)
+    ctx.emit(f"indexed {len(repo.files)} files")
+
+    start = time.time()
+    state = ctx.drive(build_opensource_graph(ctx.model(), repo), opensource_state(issue))
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    seconds = time.time() - start
+
+    citations = state["citations"]
+    verified = [c for c in citations if c.verified]
+    unverified = [c for c in citations if not c.verified]
+    lines = [
+        "# ForgeMind open-source contribution plan",
+        "",
+        f"**Issue:** {issue.title}" + (f" ({issue.url})" if issue.url else ""),
+        f"**Repository:** {repo_target}" + (f" @ `{commit[:10]}`" if commit else ""),
+        "",
+        "_Read-only plan: ForgeMind never comments, pushes, or opens pull requests._",
+        "",
+        "## Summary",
+        state["summary"],
+        "",
+        "## Suggested scope",
+        state["scope"],
+        "",
+    ]
+    if verified:
+        lines.append("## Verified citations")
+        for c in verified:
+            lines.append(f"- **{c.path}:{c.line}** — {c.why}")
+            lines.append(f"  - `{' '.join(c.quote.split()).replace('`', chr(39))}`")
+        lines.append("")
+    if unverified:
+        lines.append("## Unverified citations (check manually)")
+        for c in unverified:
+            lines.append(f"- {c.path}:{c.line} ({c.check_note}) — {c.why}")
+        lines.append("")
+    if state["steps"]:
+        lines += ["## Contribution plan", *[f"{i}. {s}" for i, s in enumerate(state["steps"], 1)], ""]
+    if state["tests_to_add_or_run"]:
+        lines += ["## Tests to add or run", *[f"- {t}" for t in state["tests_to_add_or_run"]], ""]
+    if state["questions_for_maintainers"]:
+        lines += ["## Questions for maintainers",
+                  *[f"- {q}" for q in state["questions_for_maintainers"]], ""]
+    at = f" commit={commit[:10]}" if commit else ""
+    footer = (f"\n---\nrun={run_id}{at} model={ctx.answered_by()} tokens={tokens} "
+              f"seconds={seconds:.0f}\n")
+    saved = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "target": repo_target,
+        "ref": inputs.ref,
+        "commit": commit,
+        "issue": issue.model_dump(),
+        "terms": state["terms"],
+        "read_paths": state["read_paths"],
+        "summary": state["summary"],
+        "scope": state["scope"],
+        "citations": [c.model_dump() for c in citations],
+        "steps": state["steps"],
+        "tests_to_add_or_run": state["tests_to_add_or_run"],
+        "questions_for_maintainers": state["questions_for_maintainers"],
+        "model": ctx.answered_by(),
+        "tokens": tokens,
+    }
+    summary = f"Citations checked: {len(verified)}/{len(citations)} | steps: {len(state['steps'])}"
+    return Outcome(run_id, "opensource", summary, "\n".join(lines) + "\n" + footer, saved)
+
 def is_remote_target(target: str) -> bool:
-    return parse_github(target) is not None
+    return parse_github(target) is not None or parse_issue_url(target) is not None
