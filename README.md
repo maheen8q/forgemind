@@ -178,7 +178,8 @@ The tests need no key.
 # rulebook or project brief (1 model call, 2 with --idea)
 .\.venv\Scripts\python.exe -m forgemind.rulebook rules.pdf --idea idea.md --project my-event
 
-# tasks, sandboxed tests and approved fixes (Docker Desktop must be running)
+# tasks, sandboxed tests and approved fixes (needs Docker Desktop, or Docker in WSL:
+# `sudo apt-get install -y docker.io` in Ubuntu, then FORGEMIND_DOCKER_WSL=Ubuntu in .env)
 .\.venv\Scripts\python.exe -m forgemind.execution plan "Add CSV export with tests" --project demo
 .\.venv\Scripts\python.exe -m forgemind.execution build-sandbox   # once
 .\.venv\Scripts\python.exe -m forgemind.execution test evals\demo_bug

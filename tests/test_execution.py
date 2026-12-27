@@ -141,3 +141,12 @@ def test_sandbox_is_locked_down_and_gets_no_secrets(tmp_path):
         (tmp_path / "src" / name).write_text("x")
     sandbox.copy_project(tmp_path / "src", tmp_path / "copy")
     assert [p.name for p in (tmp_path / "copy").iterdir()] == ["app.py"]
+
+
+def test_docker_inside_wsl(monkeypatch):
+    windows = r"C:\Users\me\AppData\Local\Temp\abc"
+    monkeypatch.delenv("FORGEMIND_DOCKER_WSL", raising=False)
+    assert sandbox.docker() == ["docker"] and sandbox.mount_path(windows) == windows
+    monkeypatch.setenv("FORGEMIND_DOCKER_WSL", "Ubuntu")
+    assert sandbox.command(windows, "n")[:6] == ["wsl", "-d", "Ubuntu", "--exec", "docker", "run"]
+    assert "/mnt/c/Users/me/AppData/Local/Temp/abc:/work" in sandbox.command(windows, "n")
