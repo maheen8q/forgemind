@@ -154,5 +154,10 @@ class RunService:
             status = "interrupted" if isinstance(exc, KeyboardInterrupt) else "failed"
             self.store.fail(job, redact(f"{type(exc).__name__}: {exc}", ctx.env), status)
             raise
+        calls = ctx.model_calls()
+        if calls:
+            outcome.record["model_calls"] = calls
+            listed = ", ".join(f"{c['step']}={c['model']}" for c in calls)
+            outcome.markdown += f"models by step: {listed}\n"
         self.store.succeed(job, outcome)
         return outcome

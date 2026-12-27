@@ -7,6 +7,8 @@ import json
 import logging
 import time
 
+from langchain_core.exceptions import ModelError
+
 from . import logic, prompts
 from .schemas import (
     BaselineDraft,
@@ -31,10 +33,16 @@ RETRY_WAITS = (10, 30)  # seconds; long enough for a per-minute limit to clear
 
 
 def ask(model, schema, system: str, user: str):
-    """One structured model call: up to 3 tries, none after a daily quota error."""
+    """One structured model call.
+
+    Temporary errors get 3 tries, then the next backup model. Errors that cannot succeed
+    on retry (bad key, bad request, unknown model) are raised at once. A daily quota
+    error is never retried.
+    """
     chain = model.with_structured_output(schema)
     messages = [("system", system), ("human", user)]
-    for attempt in range(len(RETRY_WAITS) + 1):
+    attempt = 0
+    while True:
         try:
             result = chain.invoke(messages)
             if result is None:
@@ -43,9 +51,16 @@ def ask(model, schema, system: str, user: str):
         except Exception as exc:
             if "PerDay" in str(exc):
                 raise QuotaExhausted("Daily quota used up for this model.") from exc
-            if attempt == len(RETRY_WAITS):
+            known = isinstance(exc, ModelError)
+            if known and not exc.is_retryable:
                 raise
-            time.sleep(RETRY_WAITS[attempt])
+            if attempt < len(RETRY_WAITS):
+                time.sleep(RETRY_WAITS[attempt])
+                attempt += 1
+            elif known and hasattr(model, "skip") and model.skip(exc):
+                attempt = 0
+            else:
+                raise
 
 
 def material(state) -> str:

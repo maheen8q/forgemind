@@ -32,7 +32,9 @@ class Pool:
     def __init__(self, factory: Callable, on_switch: Callable[[str], None]):
         self.factory, self.on_switch = factory, on_switch
         self.used: list[str] = []  # models that actually answered, in order
-        self.spent: set[str] = set()
+        self.spent: set[str] = set()  # daily quota gone
+        self.down: set[str] = set()  # kept failing with a temporary error
+        self.calls: list[tuple[str, str]] = []  # (step, model that answered it)
         self._cache: dict = {}
         self._lock = threading.Lock()  # reviewers run in parallel
 
@@ -52,14 +54,16 @@ class FallbackModel:
     def with_structured_output(self, schema):
         def call(messages, config: RunnableConfig):
             pool = self.pool
+            step = (config.get("metadata") or {}).get("langgraph_node") or schema.__name__
             for name in self.names:
-                if name in pool.spent:
+                if name in pool.spent or name in pool.down:
                     continue
                 try:
                     chain = pool.get(name).with_structured_output(schema)
                     result = chain.invoke(messages, config)  # config carries token counting
                 except Exception as exc:
                     if not is_daily_limit(exc):
+                        exc.forgemind_model = name  # so the caller can skip this one
                         raise
                     with pool._lock:
                         first = name not in pool.spent
@@ -72,7 +76,26 @@ class FallbackModel:
                 with pool._lock:
                     if name not in pool.used:
                         pool.used.append(name)
+                    pool.calls.append((step, name))
                 return result
-            raise RuntimeError(f"PerDay quota used up on: {', '.join(self.names)}")
+            down = [n for n in self.names if n in pool.down]
+            also = f"; unavailable: {', '.join(down)}" if down else ""
+            spent = [n for n in self.names if n in pool.spent]
+            raise RuntimeError(f"PerDay quota used up on: {', '.join(spent)}{also}")
 
         return RunnableLambda(call)
+
+    def skip(self, exc: Exception) -> bool:
+        """Leave the model that raised this for the rest of the run, if another is left."""
+        name, pool = getattr(exc, "forgemind_model", None), self.pool
+        with pool._lock:
+            left = [n for n in self.names if n != name and n not in pool.spent | pool.down]
+            if name is None or not left:
+                return False
+            first = name not in pool.down
+            pool.down.add(name)
+        if first:
+            message = f"model unavailable: {name}"
+            log.warning(message)
+            pool.on_switch(message)
+        return True

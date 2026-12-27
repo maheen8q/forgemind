@@ -1,5 +1,7 @@
 """A throwaway repository on disk and a fake model. No network."""
 
+import subprocess
+
 import pytest
 from langchain_core.runnables import RunnableLambda
 
@@ -129,3 +131,30 @@ def test_exploration_always_ends_and_never_answers_unread(repo):
     assert model.calls == ["Step"] * MAX_STEPS
     assert state["findings"] == [] and "no code was read" in state["errors"][-1]
     assert "No supported answer" in markdown("r", None, state)
+
+
+def test_a_cached_clone_picks_up_new_commits(tmp_path, monkeypatch):
+    """Real git; the GitHub URL is redirected to a local repository."""
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       cwd=upstream, check=True, capture_output=True)
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    git("init", "-q")
+    (upstream / "a.py").write_text("x = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    url = "https://github.com/someone/project"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{upstream.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    cache = tmp_path / "cache"
+    first = fetch(url, None, cache)
+    assert Repo(first).files["a.py"] == ["x = 1"]
+    (upstream / "a.py").write_text("x = 2\n")
+    git("commit", "-qam", "two")
+    assert Repo(fetch(url, None, cache)).files["a.py"] == ["x = 2"]
+    upstream.rename(tmp_path / "gone")
+    with pytest.raises(RepoError):  # unreachable: fail, never serve the old copy
+        fetch(url, None, cache)

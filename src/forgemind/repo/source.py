@@ -59,12 +59,17 @@ def fetch(target: str, ref: str | None, cache: Path) -> Path:
     folder = cache / f"{owner}__{name}__{ref or 'head'}".replace("/", "_")
     if not (folder / ".git").is_dir():
         cache.mkdir(parents=True, exist_ok=True)
-        _git("clone", "--depth=1", "--no-checkout" if ref else "--single-branch", "--",
+        _git("clone", "--depth=1", "--no-checkout", "--",
              f"https://github.com/{owner}/{name}", str(folder))
-        if ref:
-            _git("fetch", "--depth=1", "origin", ref, cwd=folder)
-            _git("checkout", "--detach", "FETCH_HEAD", cwd=folder)
+    # Always ask GitHub again: a cached copy of a branch goes stale as soon as someone pushes.
+    # If that fails the run fails, rather than quietly reading old code.
+    _git("fetch", "--depth=1", "origin", ref or "HEAD", cwd=folder)
+    _git("checkout", "--detach", "--force", "FETCH_HEAD", cwd=folder)
     return folder
+
+
+def head_commit(folder: Path) -> str:
+    return _git("rev-parse", "HEAD", cwd=folder)
 
 
 class Symbol(BaseModel):

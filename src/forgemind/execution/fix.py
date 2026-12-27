@@ -139,18 +139,21 @@ def _try(root: Path, draft: FixDraft, changes, before: TestRun, run_tests) -> Pr
         copy_project(root, Path(temp))
         _write(Path(temp), changes)
         after = run_tests(Path(temp))
-    diff = "".join(
+    return Proposal(root=str(root), diagnosis=draft.diagnosis, edits=draft.edits,
+                    hashes={p: _hash(root / p) for p in changes}, diff=diff_of(changes),
+                    before=before, after=after)
+
+
+def diff_of(changes) -> str:
+    return "".join(
         line if line.endswith("\n") else line + "\n"
         for path, (old, new, _) in changes.items()
         for line in difflib.unified_diff(old.splitlines(True), new.splitlines(True),
                                          f"a/{path}", f"b/{path}"))
-    return Proposal(root=str(root), diagnosis=draft.diagnosis, edits=draft.edits,
-                    hashes={p: _hash(root / p) for p in changes}, diff=diff,
-                    before=before, after=after)
 
 
-def apply(proposal: Proposal) -> list[str]:
-    """Write a tested fix. The caller must already have your approval."""
+def _checked_changes(proposal: Proposal):
+    """What apply would write, re-derived from the edits. The saved file is not trusted."""
     if not proposal.after.passed:
         raise ValueError("the tests did not pass with this fix, so it will not be applied")
     root = Path(proposal.root)
@@ -158,5 +161,16 @@ def apply(proposal: Proposal) -> list[str]:
     if set(changes) != set(proposal.hashes) or any(
             _hash(root / p) != h for p, h in proposal.hashes.items()):
         raise ValueError("files changed since the fix was tested; run fix again")
+    return root, changes
+
+
+def preview(proposal: Proposal) -> str:
+    """The diff to approve: built from the edits, never from the saved `diff` text."""
+    return diff_of(_checked_changes(proposal)[1])
+
+
+def apply(proposal: Proposal) -> list[str]:
+    """Write a tested fix. The caller must already have your approval."""
+    root, changes = _checked_changes(proposal)
     _write(root, changes)
     return list(changes)

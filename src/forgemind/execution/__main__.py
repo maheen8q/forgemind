@@ -86,7 +86,7 @@ def main(argv=None):
                 print(f"\n{proposal.after.output}\nnothing changed, and this fix cannot be applied")
         else:
             proposal = fix.Proposal.model_validate_json(args.proposal.read_text(encoding="utf-8"))
-            print(f"in {proposal.root}:\n\n{proposal.diff}")
+            print(f"in {proposal.root}:\n\n{fix.preview(proposal)}")
             if input("Apply this change? Type yes: ").strip().lower() != "yes":
                 print("not applied")
                 return

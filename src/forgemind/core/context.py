@@ -53,6 +53,11 @@ class Context:
         used = self._pool.used if self._pool else []
         return ", ".join(used) or self.model_name
 
+    def model_calls(self) -> list[dict]:
+        """Which model answered each step, in the order the answers arrived."""
+        calls = self._pool.calls if self._pool else []
+        return [{"step": step, "model": name} for step, name in calls]
+
     def tokens(self) -> int:
         return sum(u.get("total_tokens", 0) for u in self.usage.usage_metadata.values())
 

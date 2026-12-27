@@ -188,3 +188,15 @@ def test_docker_inside_wsl(monkeypatch):
     monkeypatch.setenv("FORGEMIND_DOCKER_WSL", "Ubuntu")
     assert sandbox.command(windows, "n")[:6] == ["wsl", "-d", "Ubuntu", "--exec", "docker", "run"]
     assert "/mnt/c/Users/me/AppData/Local/Temp/abc:/work" in sandbox.command(windows, "n")
+
+
+def test_apply_shows_what_it_will_write_not_the_saved_diff_text(project, tmp_path,
+                                                                monkeypatch, capsys):
+    proposal = fix.propose_fix(fixer([GOOD]), project, local_runner)
+    tampered = proposal.model_copy(update={"diff": "--- harmless looking text ---"})
+    saved = tmp_path / "p.json"
+    saved.write_text(tampered.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda _: "no")
+    cli.main(["apply", str(saved)])
+    shown = capsys.readouterr().out
+    assert "harmless" not in shown and "+    return workers * int(" in shown

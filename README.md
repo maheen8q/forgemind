@@ -46,10 +46,9 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 - PDF line-break hyphens and curly quotes can cause a false "NOT FOUND".
 - Rulebook check: tables and columns in other PDFs may extract badly, and scanned PDFs need OCR. Its "read these yourself" list only catches English wording such as must or prohibited. The web form takes pasted text, not files.
 - Sandbox: only the standard library and pytest are installed, so projects with other dependencies need a custom image. A fix that passes tests can still be wrong: read the diff.
-- The backup model switches on a daily quota error. Tested with the Google library's error class and a made-up response body; not yet seen live.
-- After a switch, one report can mix two models; the footer lists both but not which wrote what.
+- The backup model switches on a daily quota error, or after three temporary failures (overload, per-minute limit). Tested with the Google library's error class and a made-up response body; not yet seen live.
+- After a switch, one report can mix two models; the footer lists which model answered each step (`fix` does not record this yet).
 - A quota error on every model part-way through a scrutiny loses the finished reviews (no checkpointing).
-- Model errors that cannot succeed on retry (bad key) are still retried twice.
 - `baseline` gets no computed capacity figures, so comparing it with `panel` is not like for like.
 - The canteen and clinic cases and their answer keys are not in this folder, so those results cannot be reproduced.
 
@@ -198,7 +197,7 @@ The tests need no key.
 | scrutiny `panel` | 5 |
 | scrutiny `critic` (default) | 6 when clean, 14 at most |
 
-When a model's daily quota is used up, the next one in `FORGEMIND_BACKUP_MODEL` takes over (default: 3.5 Flash Lite, then 3.8 Flash), and the report footer names what answered.
+When a model's daily quota is used up, or it keeps failing with a temporary error, the next one in `FORGEMIND_BACKUP_MODEL` takes over (default: 3.5 Flash Lite, then 3.8 Flash), and the report footer names what answered.
 
 `--context file` adds background. `--project name` groups runs and selects that project's memory (scrutiny defaults to the file name; `--no-memory` turns it off for scrutiny, useful when comparing modes). Memory lives in `forgemind.db`, which is private and ignored by Git; approved entries are sent to the model. Each run writes `.md` and `.json` to `runs/`, including the full input and retrieved text, so treat `runs/` as private. Free API tiers may use your inputs to improve products; your search queries also go to Tavily, arXiv and OpenAlex.
 

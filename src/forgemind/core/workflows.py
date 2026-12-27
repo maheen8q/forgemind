@@ -18,7 +18,7 @@ from ..graph import build_graph, initial_state
 from ..repo.graph import build_repo_graph
 from ..repo.graph import initial_state as repo_state
 from ..repo.report import markdown as repo_markdown
-from ..repo.source import Repo, fetch, parse_github
+from ..repo.source import Repo, fetch, head_commit, parse_github
 from ..research import report as research_report
 from ..research.graph import build_research_graph
 from ..research.graph import initial_state as research_state
@@ -171,7 +171,11 @@ class RepoInputs(Inputs):
 @register("repository", "Repository investigation", RepoInputs)
 def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
     ctx.emit("clone")
-    repo = Repo(fetch(inputs.target, inputs.ref, ctx.workdir / "repos"))
+    folder = fetch(inputs.target, inputs.ref, ctx.workdir / "repos")
+    commit = head_commit(folder) if is_remote_target(inputs.target) else None
+    if commit:
+        ctx.emit(f"commit {commit[:10]}")
+    repo = Repo(folder)
     ctx.emit(f"indexed {len(repo.files)} files, {len(repo.symbols)} symbols")
     question = inputs.question
     recalled = ctx.recall(question, inputs.project)
@@ -183,12 +187,13 @@ def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
     state = ctx.drive(build_repo_graph(ctx.model(), repo, examiner), repo_state(question),
                       recursion_limit=15)
     run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
-    footer = (f"\n---\nrun={run_id} model={ctx.answered_by()} tokens={tokens} "
+    at = f" commit={commit[:10]}" if commit else ""
+    footer = (f"\n---\nrun={run_id}{at} model={ctx.answered_by()} tokens={tokens} "
               f"seconds={time.time() - start:.0f}\n")
     body = repo_markdown(inputs.target, inputs.ref, state)
     saved = {**state, "findings": [f.model_dump() for f in state["findings"]],
              "schema_version": 1, "run_id": run_id, "target": inputs.target,
-             "ref": inputs.ref, "model": ctx.answered_by(), "tokens": tokens}
+             "ref": inputs.ref, "commit": commit, "model": ctx.answered_by(), "tokens": tokens}
     verified = sum(f.verified for f in state["findings"])
     disputed = sum(f.review in ("overstated", "wrong") for f in state["findings"])
     summary = f"Citations checked: {verified}/{len(state['findings'])} | disputed: {disputed}"
