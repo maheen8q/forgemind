@@ -18,6 +18,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import memory
 from ..core import workflows
 from ..core.runs import DONE, RunService, RunStore
+from ..hackathon import graph as session_graph
+from ..hackathon.schemas import StageName
+from ..hackathon.store import SessionStore
 from ..memory.__main__ import propose
 from ..memory.store import KINDS
 
@@ -39,6 +42,23 @@ class NewEntry(BaseModel):
 
 class FromRun(BaseModel):
     run_id: str
+
+
+class NewSession(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    project: str = Field(min_length=1, max_length=100)
+    idea: str = Field('', max_length=50_000)
+
+
+class AttachRun(BaseModel):
+    stage: StageName
+    run_id: str
+    input_run_ids: list[str] = Field(default_factory=list)
+
+
+class RunStage(BaseModel):
+    stage: StageName
+    inputs: dict
 
 
 def create_app(service: RunService | None = None) -> FastAPI:
@@ -171,6 +191,66 @@ def create_app(service: RunService | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from None
         return {"forgotten": entry_id}
+
+    def sessions() -> SessionStore:
+        return SessionStore(service.store.path)
+
+    def session_or_404(session_id: str):
+        view = session_graph.load_session_view(session_id, sessions(), service.store)
+        if view is None:
+            raise HTTPException(404, "no such session")
+        return view
+
+    @app.get("/api/sessions")
+    def list_sessions():
+        store_s = sessions()
+        return [
+            session_graph.load_session_view(s.id, store_s, service.store).model_dump()
+            for s in store_s.list()
+        ]
+
+    @app.post("/api/sessions", status_code=201)
+    def create_session(body: NewSession):
+        try:
+            s = sessions().create(body.name, body.project, body.idea)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return session_graph.load_session_view(s.id, sessions(), service.store).model_dump()
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session(session_id: str):
+        return session_or_404(session_id).model_dump()
+
+    @app.post("/api/sessions/{session_id}/attach")
+    def attach_session_run(session_id: str, body: AttachRun):
+        session_or_404(session_id)
+        run_or_404(body.run_id)
+        try:
+            sessions().attach(session_id, body.stage, body.run_id, body.input_run_ids)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return session_or_404(session_id).model_dump()
+
+    @app.post("/api/sessions/{session_id}/run-stage", status_code=202)
+    def run_session_stage(session_id: str, body: RunStage):
+        session_or_404(session_id)
+        if body.stage == "repository" and not workflows.is_remote_target(
+                str(body.inputs.get("target", ""))):
+            raise HTTPException(422, "the API accepts GitHub URLs only")
+        if body.stage == "fix":
+            raise HTTPException(422, "fix runs from the command line")
+        try:
+            inputs, used_ids = session_graph.prepare_stage_inputs(
+                body.stage, body.inputs, session_id, sessions(), service.store
+            )
+            run_id = service.submit(body.stage, inputs)
+            sessions().attach(session_id, body.stage, run_id, used_ids)
+            return {"run_id": run_id, "input_run_ids": used_ids}
+        except ValidationError as exc:
+            raise HTTPException(422, exc.errors(include_url=False, include_context=False,
+                                                include_input=False)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     if UI.is_dir():  # mounted last, so it never shadows an API route
         app.mount("/", StaticFiles(directory=UI, html=True), name="ui")
