@@ -93,7 +93,8 @@ def main(argv=None):
     status = sub.add_parser("status")
     status.add_argument("id", type=int)
     status.add_argument("value", choices=STATUSES)
-    sub.add_parser("build-sandbox", help="once; needs Docker running")
+    bs = sub.add_parser("build-sandbox", help="build base or requirements.txt sandbox image")
+    bs.add_argument("folder", nargs="?", type=Path, default=None)
     sub.add_parser("test").add_argument("folder", type=Path)
     fix_cmd = sub.add_parser("fix", help="propose a fix (1 or 2 model calls)")
     fix_cmd.add_argument("folder", type=Path)
@@ -105,8 +106,27 @@ def main(argv=None):
     logging.getLogger("forgemind").setLevel(logging.INFO)
     try:
         if args.command == "build-sandbox":
-            sandbox.build_image()
-            print("sandbox image ready")
+            if args.folder is None:
+                tag = sandbox.build_image()
+                print(f"sandbox image ready: {tag}")
+            else:
+                folder = args.folder.resolve()
+                if not folder.is_dir():
+                    raise ValueError("build-sandbox needs a local folder")
+                reqs = sandbox.read_requirements(folder)
+                if not reqs:
+                    tag = sandbox.build_image()
+                    print(f"sandbox image ready: {tag}")
+                else:
+                    tag = f"{sandbox.IMAGE}:{sandbox.deps_hash(reqs)}"
+                    print(f"Image to build: {tag}\nBinary packages only:")
+                    print(reqs)
+                    if input("Download these binary packages to build this image? "
+                             "Type yes: ").strip().lower() != "yes":
+                        print("not built")
+                        return
+                    tag = sandbox.build_image(folder)
+                    print(f"sandbox image ready: {tag}")
         elif args.command == "test":
             run = sandbox.run_tests(args.folder.resolve())
             print(run.output)

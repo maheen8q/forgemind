@@ -383,3 +383,97 @@ def test_task_store_migrates_legacy_table_without_hours(tmp_path):
     assert [(t.title, t.hours) for t in store.tasks("p")] == [("Old", None)]
     store.add_plan("p", [TaskDraft(key="N1", title="New", acceptance="ok", hours=1.5)])
     assert [(t.title, t.hours) for t in store.tasks("p")] == [("Old", None), ("New", 1.5)]
+
+
+def test_sandbox_deps_image_is_hashed_and_validated(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    assert sandbox.image_for(proj) == sandbox.IMAGE
+
+    (proj / "requirements.txt").write_text("# comment\n\nhttpx>=0.27\n", encoding="utf-8")
+    tag1 = sandbox.image_for(proj)
+    assert tag1.startswith(f"{sandbox.IMAGE}:")
+    assert sandbox.image_for(proj) == tag1  # deterministic
+
+    (proj / "requirements.txt").write_text("httpx>=0.27\nnumpy>=2.0\n", encoding="utf-8")
+    assert sandbox.image_for(proj) != tag1  # hash changes when deps change
+
+    # Empty / comments-only falls back to base image.
+    (proj / "requirements.txt").write_text("# nothing yet\n", encoding="utf-8")
+    assert sandbox.image_for(proj) == sandbox.IMAGE
+
+
+@pytest.mark.parametrize("bad", [
+    "--index-url https://evil.example/simple",
+    "-e .",
+    "-r other.txt",
+    "git+https://github.com/org/repo.git",
+    "https://evil.example/pkg.whl",
+    "pkg @ file:///etc/passwd",
+    "../local_pkg",
+])
+def test_sandbox_refuses_unsafe_requirements_entries(bad):
+    with pytest.raises(sandbox.SandboxError, match="unsupported"):
+        sandbox.validate_requirements(bad)
+
+
+def test_sandbox_refuses_symlink_requirements(tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("httpx\n")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    link = proj / "requirements.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this Windows account")
+    with pytest.raises(sandbox.SandboxError, match="symlink"):
+        sandbox.read_requirements(proj)
+
+
+def test_build_sandbox_uses_binary_only_and_keeps_runtime_lockdown(tmp_path, monkeypatch):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "requirements.txt").write_text("httpx>=0.27\n", encoding="utf-8")
+    (proj / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+    seen = {}
+
+    def fake_docker(args, **kwargs):
+        seen["args"] = args
+        if "build" in args and args[-1] != "-":
+            ctx = Path(args[-1])
+            seen["ctx_files"] = sorted(p.name for p in ctx.iterdir())
+            seen["dockerfile"] = (ctx / "Dockerfile").read_text(encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(sandbox, "_docker", fake_docker)
+    monkeypatch.delenv("FORGEMIND_DOCKER_WSL", raising=False)
+    tag = sandbox.build_image(proj)
+    assert tag == sandbox.image_for(proj)
+    assert seen["ctx_files"] == ["Dockerfile", "requirements.txt"]  # no .env or source copied
+    assert "--only-binary=:all:" in seen["dockerfile"]
+    assert seen["args"][:3] == ["docker", "build", "-t"]
+
+    # Test-time command keeps every lockdown flag with the custom deps image.
+    args = " ".join(sandbox.command(proj, "n", tag))
+    for flag in ["--network none", "--cap-drop ALL", "--read-only", "no-new-privileges",
+                 "--pids-limit", "--memory", "--user", tag]:
+        assert flag in args
+
+
+def test_build_sandbox_cli_requires_yes_for_project_deps(tmp_path, monkeypatch, capsys):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "requirements.txt").write_text("httpx>=0.27\n", encoding="utf-8")
+    built = []
+    monkeypatch.setattr(sandbox, "build_image", lambda p=None: (built.append(p), "tag")[1])
+
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    cli.main(["build-sandbox", str(proj)])
+    assert built == []
+    out = capsys.readouterr().out
+    assert "httpx>=0.27" in out and "not built" in out
+
+    monkeypatch.setattr("builtins.input", lambda _: "yes")
+    cli.main(["build-sandbox", str(proj)])
+    assert built == [proj.resolve()]
