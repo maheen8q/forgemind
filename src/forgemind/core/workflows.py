@@ -1,0 +1,253 @@
+"""The registry. To add a workflow: an input model and a run function, then @register."""
+
+import json
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from langchain_core.runnables import RunnableLambda
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import logic, memory, nodes, record, render
+from ..execution.tasks import PROMPT as PLAN_PROMPT
+from ..execution.tasks import PlanDraft, TaskStore
+from ..graph import build_graph, initial_state
+from ..repo.graph import build_repo_graph
+from ..repo.graph import initial_state as repo_state
+from ..repo.report import markdown as repo_markdown
+from ..repo.source import Repo, fetch, parse_github
+from ..research import report as research_report
+from ..research.graph import build_research_graph
+from ..research.graph import initial_state as research_state
+from ..research.search import providers_from_env
+from ..rulebook.graph import build_rulebook_graph
+from ..rulebook.graph import initial_state as rulebook_state
+from ..rulebook.report import markdown as rulebook_markdown
+from ..schemas import TeamContext
+from .context import Context
+
+
+@dataclass
+class Outcome:
+    run_id: str
+    label: str  # file suffix
+    summary: str
+    markdown: str
+    record: dict
+
+    def save(self, folder: Path) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"{self.run_id}-{self.label}.md"
+        out.write_text(self.markdown, encoding="utf-8")
+        out.with_suffix(".json").write_text(json.dumps(self.record, indent=1), encoding="utf-8")
+        return out
+
+
+@dataclass(frozen=True)
+class Workflow:
+    name: str
+    title: str
+    inputs: type[BaseModel]
+    run: Callable[[BaseModel, Context], Outcome]
+
+
+REGISTRY: dict[str, Workflow] = {}
+
+
+def register(name: str, title: str, inputs: type[BaseModel]):
+    def wrap(run):
+        if name in REGISTRY:
+            raise ValueError(f"workflow {name} is already registered")
+        REGISTRY[name] = Workflow(name, title, inputs, run)
+        return run
+
+    return wrap
+
+
+def get(name: str) -> Workflow:
+    if name not in REGISTRY:
+        raise ValueError(f"unknown workflow {name!r}; known: {', '.join(sorted(REGISTRY))}")
+    return REGISTRY[name]
+
+
+class Inputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # a misspelt field must not be ignored
+    project: str | None = Field(None, max_length=100)
+
+
+def new_run_id() -> str:
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+
+
+class ScrutinyInputs(Inputs):
+    proposal: str = Field(min_length=1, max_length=200_000)
+    members: int = Field(ge=1, le=100)
+    hours: float = Field(gt=0, le=1000, description="Productive hours per person")
+    skills: list[str] = []
+    context: str = Field("", max_length=100_000, description="Event rules, dates, criteria")
+    mode: str = Field("panel", pattern="^(baseline|panel|critic)$")
+    use_memory: bool = True
+
+
+@register("scrutiny", "Proposal scrutiny", ScrutinyInputs)
+def run_scrutiny(inputs: ScrutinyInputs, ctx: Context) -> Outcome:
+    project = inputs.project or "default"
+    context = inputs.context
+    if inputs.use_memory:
+        recalled = ctx.recall(inputs.proposal, project)
+        if recalled:
+            context = f"{context}\n\n{recalled}".strip()
+    team = TeamContext(members=inputs.members, productive_hours_per_person=inputs.hours,
+                       skills=inputs.skills)
+    state = initial_state(inputs.proposal, team, context)
+    model = ctx.model()
+    critic_name = ctx.env.get("FORGEMIND_CRITIC_MODEL") or ctx.model_name
+    start = time.time()
+    challenges, checks, result = [], [], {}
+    if inputs.mode == "baseline":
+        runner = RunnableLambda(lambda s: nodes.baseline(model, s))
+        findings, report = runner.invoke(state, {"callbacks": [ctx.usage]})
+    else:
+        critic = inputs.mode == "critic"
+        graph = build_graph(model, critic=critic,
+                            critic_model=ctx.model(critic_name) if critic else None)
+        result = ctx.drive(graph, state, recursion_limit=15)
+        challenges = logic.all_challenges(result["critiques"])
+        latest = logic.latest_reviews(result["reviews"])
+        findings = [f for r in latest.values() for f in r.findings]
+        report = result["report"]
+        checks = logic.computed_evidence(
+            result["problem"].capacity_claims, f"{state['proposal']}\n{state['context']}")
+    seconds, tokens = time.time() - start, ctx.tokens()
+    models = {"main": ctx.model_name, "answered_by": ctx.answered_by()}
+    if inputs.mode == "critic":
+        models["critic"] = critic_name
+    saved = record.build(state, result, findings, report, project=project, mode=inputs.mode,
+                         models=models, checks=checks, tokens=tokens, seconds=seconds)
+    saved = saved.model_copy(update={"run_id": ctx.run_id or saved.run_id})
+    used_critic = f" critic_model={critic_name}" if inputs.mode == "critic" else ""
+    footer = (f"\n---\nrun={saved.run_id} mode={inputs.mode} model={ctx.answered_by()}"
+              f"{used_critic} seconds={seconds:.0f} tokens={tokens}\n")
+    body = render.markdown(findings, report, challenges, [e.detail for e in checks])
+    summary = f"Verdict: {report.verdict if report else 'none'} | findings: {len(findings)}"
+    return Outcome(saved.run_id, inputs.mode, summary, body + footer,
+                   saved.model_dump(mode="json"))
+
+
+class ResearchInputs(Inputs):
+    question: str = Field(min_length=3, max_length=2000)
+    context: str = Field("", max_length=100_000)
+
+
+@register("research", "Research with sources", ResearchInputs)
+def run_research(inputs: ResearchInputs, ctx: Context) -> Outcome:
+    context = inputs.context
+    recalled = ctx.recall(inputs.question, inputs.project)
+    if recalled:
+        context = f"{context}\n\n{recalled}".strip()
+    start = time.time()
+    with ctx.http() as client:
+        graph = build_research_graph(ctx.model(), providers_from_env(ctx.env, client))
+        state = ctx.drive(graph, research_state(inputs.question, context))
+    run = research_report.build(state, model=ctx.answered_by(), tokens=ctx.tokens(),
+                                seconds=time.time() - start)
+    run = run.model_copy(update={"run_id": ctx.run_id or run.run_id})
+    summary = (f"Sources: {len(run.sources)} | claims: {len(run.claims)} | "
+               f"problems: {len(run.errors)}")
+    return Outcome(run.run_id, "research", summary, research_report.markdown(run),
+                   run.model_dump(mode="json"))
+
+
+class RepoInputs(Inputs):
+    target: str = Field(description="https://github.com/<owner>/<name>, or a local folder "
+                                    "when started from the command line")
+    question: str = Field(min_length=3, max_length=4000)
+    ref: str | None = None
+
+
+@register("repository", "Repository investigation", RepoInputs)
+def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
+    ctx.emit("clone")
+    repo = Repo(fetch(inputs.target, inputs.ref, ctx.workdir / "repos"))
+    ctx.emit(f"indexed {len(repo.files)} files, {len(repo.symbols)} symbols")
+    question = inputs.question
+    recalled = ctx.recall(question, inputs.project)
+    if recalled:
+        question += "\n\n" + recalled
+    start = time.time()
+    critic = ctx.env.get("FORGEMIND_CRITIC_MODEL")
+    examiner = ctx.model(critic) if critic else None
+    state = ctx.drive(build_repo_graph(ctx.model(), repo, examiner), repo_state(question),
+                      recursion_limit=15)
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    footer = (f"\n---\nrun={run_id} model={ctx.answered_by()} tokens={tokens} "
+              f"seconds={time.time() - start:.0f}\n")
+    body = repo_markdown(inputs.target, inputs.ref, state)
+    saved = {**state, "findings": [f.model_dump() for f in state["findings"]],
+             "schema_version": 1, "run_id": run_id, "target": inputs.target,
+             "ref": inputs.ref, "model": ctx.answered_by(), "tokens": tokens}
+    verified = sum(f.verified for f in state["findings"])
+    disputed = sum(f.review in ("overstated", "wrong") for f in state["findings"])
+    summary = f"Citations checked: {verified}/{len(state['findings'])} | disputed: {disputed}"
+    return Outcome(run_id, "repo", summary,
+                   body + footer, saved)
+
+
+class RulebookInputs(Inputs):
+    rulebook: str = Field(min_length=50, max_length=150_000, description="Rules or project brief")
+    idea: str = Field("", max_length=50_000, description="What you plan to build")
+
+
+@register("rulebook", "Rulebook and idea check", RulebookInputs)
+def run_rulebook(inputs: RulebookInputs, ctx: Context) -> Outcome:
+    idea = inputs.idea
+    if idea.strip():
+        recalled = ctx.recall(idea, inputs.project)
+        if recalled:
+            idea = f"{idea}\n\n{recalled}"
+    start = time.time()
+    state = ctx.drive(build_rulebook_graph(ctx.model()),
+                      rulebook_state(inputs.rulebook, idea))
+    run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
+    footer = (f"\n---\nrun={run_id} model={ctx.answered_by()} tokens={tokens} "
+              f"seconds={time.time() - start:.0f}\n")
+    saved = {**state, "schema_version": 1, "run_id": run_id, "model": ctx.answered_by(),
+             "tokens": tokens,
+             "rule_checks": [c.model_dump() for c in state["rule_checks"]],
+             "criterion_checks": [c.model_dump() for c in state["criterion_checks"]]}
+    verified = sum(r["verified"] for r in state["rules"])
+    summary = (f"Rules: {verified}/{len(state['rules'])} quotes found | "
+               f"to read yourself: {len(state['missed'])}")
+    return Outcome(run_id, "rulebook", summary, rulebook_markdown(state) + footer, saved)
+
+
+class PlanInputs(Inputs):
+    goal: str = Field(min_length=10, max_length=20_000)
+    project: str = Field(min_length=1, max_length=100)
+
+
+@register("plan", "Plan tasks", PlanInputs)
+def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
+    notes = ctx.recall(inputs.goal, inputs.project)
+    user = f"<goal>\n{inputs.goal}\n</goal>\n<notes>\n{notes}\n</notes>"
+    ctx.emit("plan")
+    draft = nodes.ask(ctx.model(), PlanDraft, PLAN_PROMPT, user)
+    store = TaskStore(memory.default_path())
+    ids = store.add_plan(inputs.project, draft.tasks)
+    tasks = [t for t in store.tasks(inputs.project) if t.id in ids]
+    run_id = ctx.run_id or new_run_id()
+    lines = ["# ForgeMind plan", "", f"**Goal:** {inputs.goal}", ""]
+    for t in tasks:
+        needs = f" (after {', '.join(map(str, t.depends_on))})" if t.depends_on else ""
+        lines += [f"- **{t.id}. {t.title}**{needs}", f"  - Done when: {t.acceptance}"]
+    lines += ["", "---", f"run={run_id} model={ctx.answered_by()}"]
+    saved = {"schema_version": 1, "run_id": run_id, "goal": inputs.goal,
+             "model": ctx.answered_by(), "tasks": [t.model_dump() for t in tasks]}
+    return Outcome(run_id, "plan", f"Tasks: {len(tasks)}", "\n".join(lines) + "\n", saved)
+
+
+def is_remote_target(target: str) -> bool:
+    return parse_github(target) is not None

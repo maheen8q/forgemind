@@ -1,8 +1,8 @@
-"""explore (loop: model asks, code searches and reads) -> answer -> code checks citations."""
+"""explore (loop: model asks, code reads) -> answer -> code checks citations -> cross-examine."""
 
 import logging
 from operator import add
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
@@ -43,6 +43,18 @@ class AnswerDraft(BaseModel):
 class Citation(CitationDraft):
     verified: bool  # the file, line and code exist and were read
     symbol: str = ""
+    review: Literal["holds", "overstated", "wrong", "unreviewed"] = "unreviewed"
+    review_note: str = ""
+
+
+class Opinion(BaseModel):
+    number: int = Field(description="The number of the explanation")
+    verdict: Literal["holds", "overstated", "wrong"]
+    reason: str
+
+
+class ExaminationDraft(BaseModel):
+    opinions: list[Opinion]
 
 
 UNTRUSTED = (
@@ -57,6 +69,15 @@ ANSWER = f"""{UNTRUSTED}
 Answer the question using only the lines you were shown. Each finding names one file and
 line, copies that line exactly, and explains its part in the answer. Explain the chain of
 cause and effect. Put anything you could not confirm in unsure."""
+
+
+EXAMINE = f"""{UNTRUSTED}
+Another analyst explained this code. Try to refute each numbered explanation using only the
+lines shown. Do not trust it because it sounds plausible. Follow what actually happens on
+each path: which except clause catches what, what each handler then does (continue, break,
+return or raise), and what code is skipped. holds: every statement follows from the code.
+overstated: partly right, or relies on something the code does not show. wrong: the code
+contradicts it. Quote the line that decides."""
 
 
 class RepoState(TypedDict):
@@ -91,7 +112,7 @@ def check(draft: CitationDraft, repo: Repo, ranges) -> Citation:
     return Citation(**draft.model_dump(), verified=ok, symbol=symbol)
 
 
-def build_repo_graph(model, repo: Repo):
+def build_repo_graph(model, repo: Repo, examiner=None):
     def material(state) -> str:
         seen = "\n\n".join(state["seen"])[-MAX_SEEN_CHARS:]
         return (f"Question: {state['question']}\n\n<repository>\n"
@@ -143,10 +164,33 @@ def build_repo_graph(model, repo: Repo):
         return {"findings": [check(f, repo, state["ranges"]) for f in draft.findings],
                 "unsure": draft.unsure}
 
+    def cross_examine(state):
+        """A second opinion on the meaning. Code has already checked the line exists."""
+        claims = [(i, f) for i, f in enumerate(state["findings"], 1) if f.verified]
+        if not claims:
+            return {}
+        log.info("cross-examine")
+        listed = "\n".join(f"{i}. ({f.path}:{f.line}) {f.explanation}" for i, f in claims)
+        try:
+            draft = ask(examiner or model, ExaminationDraft, EXAMINE,
+                        f"{material(state)}\n\nExplanations to refute:\n{_neutral(listed)}")
+        except QuotaExhausted:
+            raise
+        except Exception as exc:
+            return {"errors": [f"cross-examination failed: {exc}"]}
+        opinions = {o.number: o for o in draft.opinions}
+        return {"findings": [
+            f.model_copy(update={"review": opinions[i].verdict, "review_note": opinions[i].reason})
+            if f.verified and i in opinions else f
+            for i, f in enumerate(state["findings"], 1)
+        ]}
+
     builder = StateGraph(RepoState)
     builder.add_node("explore", explore)
     builder.add_node("answer", answer)
     builder.add_edge(START, "explore")
     builder.add_conditional_edges("explore", route, ["explore", "answer"])
-    builder.add_edge("answer", END)
+    builder.add_node("cross_examine", cross_examine)
+    builder.add_edge("answer", "cross_examine")
+    builder.add_edge("cross_examine", END)
     return builder.compile()

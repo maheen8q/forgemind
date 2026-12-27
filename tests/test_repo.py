@@ -1,14 +1,13 @@
 """A throwaway repository on disk and a fake model. No network."""
 
-from pathlib import Path
-
 import pytest
 from langchain_core.runnables import RunnableLambda
 
 from forgemind import nodes
 from forgemind.repo.__main__ import markdown
 from forgemind.repo.graph import (
-    MAX_STEPS, AnswerDraft, CitationDraft, Read, Step, build_repo_graph, initial_state,
+    MAX_STEPS, AnswerDraft, CitationDraft, ExaminationDraft, Opinion, Read, Step,
+    build_repo_graph, initial_state,
 )
 from forgemind.repo.source import Repo, RepoError, fetch
 
@@ -52,13 +51,25 @@ def test_tools_stay_inside_the_snapshot(repo):
     assert repo.search("secret") == "no matches"
 
 
+def test_a_url_is_never_read_as_a_folder(tmp_path, monkeypatch):
+    # Behave like Windows, where such a URL can name an existing folder.
+    monkeypatch.setattr("pathlib.Path.is_dir", lambda self: True)
+    with pytest.raises(RepoError):
+        fetch("https://github.com/../..", None, tmp_path)
+
+
+@pytest.mark.parametrize("target", ["https://evil.test/a/b"])
+def test_other_hosts_are_refused_even_if_they_look_like_folders(target, tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.is_dir", lambda self: True)
+    with pytest.raises(RepoError):
+        fetch(target, None, tmp_path)
+
+
 @pytest.mark.parametrize("target", [
     "https://evil.test/a/b", "https://github.com/../..", "--upload-pack=x",
     "git@github.com:a/b", "https://github.com/a/b;rm",
 ])
-def test_only_github_urls_are_cloned(target, tmp_path, monkeypatch):
-    # As on Windows, where some of these also resolve to an existing folder.
-    monkeypatch.setattr(Path, "is_dir", lambda self: True)
+def test_only_github_urls_are_cloned(target, tmp_path):
     with pytest.raises(RepoError):
         fetch(target, None, tmp_path)
 
@@ -78,6 +89,9 @@ class FakeModel:
             self.seen.append(messages[1][1])
             if schema is Step:
                 return self.steps.pop(0) if self.steps else Step(searches=["x y"], done=False)
+            if schema is ExaminationDraft:  # also tries to judge a citation code rejected
+                return ExaminationDraft(opinions=[
+                    Opinion(number=n, verdict="wrong", reason="it breaks out") for n in (1, 2)])
             cite = dict(path="pkg/worker.py", explanation="e")
             return AnswerDraft(findings=[
                 CitationDraft(line=3, quote="while True:", **cite),
@@ -99,12 +113,14 @@ def test_loop_reads_then_answers_and_code_checks_citations(repo):
         Step(reads=[Read(path="pkg/worker.py", start=2, end=4)], done=True),
     ])
     state = run(model, repo)
-    assert model.calls == ["Step", "Step", "AnswerDraft"]
+    assert model.calls == ["Step", "Step", "AnswerDraft", "ExaminationDraft"]
     assert "pkg/worker.py:3: while True:" in model.seen[1]  # the search result came back
     assert [f.verified for f in state["findings"]] == [True, False, False]
     assert state["findings"][0].symbol == "Worker.run"
+    assert [f.review for f in state["findings"]] == ["wrong", "unreviewed", "unreviewed"]
     text = markdown("r", None, state)
     assert "**pkg/worker.py:3** in `Worker.run`" in text and "## Rejected" in text
+    assert "Cross-examination: wrong.** it breaks out" in text
 
 
 def test_exploration_always_ends_and_never_answers_unread(repo):

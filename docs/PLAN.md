@@ -1,0 +1,121 @@
+# Implementation plan to 1 January 2027
+
+Written 27 Dec. The release is finished on 31 Dec.
+
+## 1. Audit (27 Dec, before today's changes)
+
+45 tests passed with a fake model and fake HTTP. Three workflows existed: scrutiny, research
+and repository investigation, plus approved project memory. See the README table for what
+has and has not been run against live services.
+
+| Gap against the vision | Consequence | When |
+| --- | --- | --- |
+| Command line only; no run history | Nothing to inspect or watch | API and history: done 27 Dec. UI: 28 |
+| Workflows do not feed each other | Three tools, not one platform | 29 |
+| Specialists are prompts with no tools; no cross-examination | Weak "multi-agent" claim | 29 |
+| Deterministic checks cover one capacity formula | Little real technical verification | 29 |
+| Evaluation is one hand-scored case | Cannot tell whether a change helps | 28 |
+| No planning, execution, mentor, hackathon or open-source workflow | Missing capabilities | 29 to 31 |
+| No checkpointing | A quota error loses finished work | 30 |
+
+## 2. Architecture
+
+```mermaid
+flowchart TD
+    CLI[Command lines] --> RS
+    UI[Web UI] --> API[FastAPI] --> RS[RunService: validate, record, run]
+    RS --> REG[Workflow registry]
+    REG --> WF[One LangGraph graph per workflow]
+    WF --> SH[Shared: model access, memory, evidence, deterministic checks, read-only tools]
+    RS --> DB[(SQLite: runs, events, memory)]
+```
+
+**How a run moves** (`core/runs.py`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: inputs validated
+    queued --> running
+    running --> succeeded: report and record stored
+    running --> failed: error stored, keys removed
+    queued --> interrupted: server restarted
+    running --> interrupted: server restarted or Ctrl+C
+```
+
+Each finished graph step is written to `events`; the API streams those to the browser.
+`Context.drive` gets them from LangGraph's `stream(..., stream_mode=["updates", "values"])`:
+`updates` says which node finished, `values` is the state so far.
+
+**Changed now, because later work depends on it:** one workflow contract (input model and
+run function), one execution path, one run history, progress events.
+
+**Extended later without a rewrite:** new workflows (register one function), new tools, a
+checkpointer, PostgreSQL (replace `RunStore` and `memory.Store`), embeddings, MCP.
+
+**Still uneven:** each workflow keeps its own record format. Unify the evidence inside them
+on 29 Dec, when research results start feeding scrutiny.
+
+## 3. Technology (versions read from PyPI and npm on 27 Dec)
+
+| Choice | Version | Decision |
+| --- | --- | --- |
+| LangGraph | 1.3.6 | Keep. Checkpoints and interrupts cover resume and approval |
+| LangChain | 1.7.1 | Only model creation and structured output |
+| langchain-google-genai | 4.6.1 | Keep |
+| Pydantic | 2.14.4 | Keep |
+| FastAPI, uvicorn | 0.168.5, 0.58.0 | Added. Plain `StreamingResponse` is enough for events |
+| langgraph-checkpoint-sqlite | 3.2.0 | Add on 30 Dec |
+| SQLite | built in | Keep. One user on one computer |
+| PostgreSQL, pgvector, Redis | | Not now. Nothing needs a second server yet |
+| Embeddings, reranking | | Only if a retrieval test fails with full-text search |
+| React, Vite, TypeScript | 19.3.1, 8.4.6, 7.1.2 | UI built 27 Dec. Fall back to TypeScript 6 if tooling lags |
+| MCP (`mcp`) | 2.4.1 | After 1 Jan, wrapping the existing tools |
+| LangSmith | optional | Run history covers the basics |
+| Docker | | For running tests in isolation, 30 Dec |
+
+The model stays configurable through `FORGEMIND_MODEL`. Change the default only after the
+evaluation set shows another model does better within your free limits.
+
+## 4. Days
+
+Each day ends with tests passing and one live run by you.
+
+| Day | Build | Deliverable you can test |
+| --- | --- | --- |
+| 27 ✅ | Registry, run service, run history, API, event stream | `python -m forgemind.api`, then `/docs` |
+| 27 ✅ | React UI: submit, live steps, findings with evidence, memory approval (pulled forward) | Every workflow from the browser |
+| 28 | Evaluation runner with 3 cases; live checks of research and repository | One eval report |
+| 29 | Specialists with tools, cross-examination, contradiction check, calculator. Research feeds scrutiny. Rulebook input (hackathon first: it is on 4 Jan) | One "evaluate this idea" run that cites rules and sources |
+| 30 | Planning (tasks and dependencies), Docker test runner, diff approval, checkpoints, mentor mode | A planted bug: found, approved, fixed, tests pass |
+| 31 | Open-source workflow (issue to contribution plan), full evaluation, clean install, documentation | Tagged 0.9 |
+
+**Parallel once the API exists:** UI, evaluation cases and the calculator do not depend on
+each other. **In order:** evidence model, then research-to-scrutiny. Memory and the
+repository workflow, then planning, then execution.
+
+**Risk:** 30 Dec is the heaviest day. If it overruns, mentor mode moves to 31 Dec and the
+open-source workflow ships as a first version.
+
+## 5. Acceptance criteria
+
+| Capability | Accepted when |
+| --- | --- |
+| Orchestration | Specialists run in parallel; every loop has a tested limit; one failure does not lose the others |
+| Collaboration | On a case with a planted contradiction, the report names it |
+| Technical analysis | Every computed number comes from code and shows its inputs |
+| Research | Of 10 cited claims you open, at least 8 are fairly stated by the source |
+| Repository | Every citation exists; on the agreed bug, the faulty lines are cited |
+| Planning and execution | Dependency cycles are rejected; tests run with no network; nothing changes without approval |
+| Memory | An approved decision is used in a later run and never in another project |
+| Mentor | It does not show its answer before you give yours |
+| Hackathon | Rules are quoted exactly from a real rulebook |
+| Open source | A real issue gives a plan whose files and lines exist |
+| Interface | Start, watch, read and approve from the browser |
+| Reliability | Failed runs show why; stored errors contain no keys |
+| Extensibility | A new workflow needs no change to the API or run service |
+
+## 6. What cannot be promised
+
+- Automated tests use a fake model. Quality is only shown by live runs on your machine.
+- Free-tier limits may be too small to run the whole evaluation on one model in one day.
+- The Docker runner needs Docker Desktop on your computer to be tested for real.

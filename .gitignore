@@ -10,3 +10,5 @@ forgemind.db
 evals/cases/*/proposal.*
 # Cloned repositories
 .forgemind/
+# Front-end packages
+web/node_modules/

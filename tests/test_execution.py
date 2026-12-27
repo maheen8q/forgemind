@@ -1,0 +1,143 @@
+"""The test runner is faked: it runs pytest on these tiny files we wrote ourselves."""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from langchain_core.runnables import RunnableLambda
+
+from forgemind.core.context import Context
+from forgemind.core.runs import RunService, RunStore
+from forgemind.execution import __main__ as cli
+from forgemind.execution import fix, sandbox
+from forgemind.execution.tasks import TaskDraft, TaskStore
+
+DEMO = Path(__file__).parents[1] / "evals" / "demo_bug"
+
+
+def task(key, *deps):
+    return TaskDraft(key=key, title=key, acceptance="a", depends_on=list(deps))
+
+
+def test_plan_is_ordered_and_blocked_tasks_cannot_start(tmp_path):
+    store = TaskStore(tmp_path / "t.db")
+    first, second = store.add_plan("p", [task("B", "A"), task("A")])
+    assert [t.title for t in store.tasks("P")] == ["A", "B"]
+    with pytest.raises(ValueError, match="waiting"):
+        store.set_status(second, "doing")
+    store.set_status(first, "done")
+    store.set_status(second, "doing")
+
+
+@pytest.mark.parametrize("drafts", [
+    [task("A", "B"), task("B", "A")], [task("A", "Z")], [task("A"), task("A")], [],
+])
+def test_broken_plans_save_nothing(drafts, tmp_path):
+    store = TaskStore(tmp_path / "t.db")
+    with pytest.raises(ValueError):
+        store.add_plan("p", drafts)
+    assert store.tasks("p") == []
+
+
+def local_runner(folder):
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "--rootdir", str(folder), "-c", str(folder / "pytest.ini")],
+                          cwd=folder, capture_output=True, text=True,
+                          env={**__import__("os").environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    return sandbox.TestRun(passed=done.returncode == 0, exit_code=done.returncode,
+                           output=done.stdout)
+
+
+@pytest.fixture
+def project(tmp_path):
+    root = tmp_path / "project"
+    shutil.copytree(DEMO, root, ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "pytest.ini").write_text("[pytest]\n")
+    source = (root / "capacity.py").read_text().replace("\n", "\r\n")
+    (root / "capacity.py").write_bytes(source.encode())  # as saved on Windows
+    return root
+
+
+def fixer(edits):
+    class Model:
+        def with_structured_output(self, schema):
+            return RunnableLambda(lambda _: fix.FixDraft(diagnosis="d", edits=edits))
+
+    return Model()
+
+
+GOOD = fix.Edit(path="capacity.py",
+                old="return math.ceil(workers * window_minutes / minutes_per_job)",
+                new="return workers * int(window_minutes // minutes_per_job)")
+
+
+def test_fix_is_tested_on_a_copy_and_applied_only_on_request(project):
+    original = (project / "capacity.py").read_bytes()
+    proposal = fix.propose_fix(fixer([GOOD]), project, local_runner)
+    assert not proposal.before.passed and proposal.after.passed
+    assert (project / "capacity.py").read_bytes() == original  # untouched
+    assert "+    return workers * int(" in proposal.diff
+    fix.apply(proposal)
+    changed = (project / "capacity.py").read_bytes()
+    assert local_runner(project).passed
+    assert changed.count(b"\r\n") == changed.count(b"\n")  # line endings kept
+
+
+@pytest.mark.parametrize("path", [
+    "test_capacity.py", "pytest.ini", "conftest.py", "../outside.py", ".env",
+])
+def test_a_fix_cannot_touch_tests_or_other_files(project, path):
+    edit = fix.Edit(path=path, old="x", new="y")
+    with pytest.raises(ValueError):
+        fix.propose_fix(fixer([edit]), project, local_runner)
+
+
+def test_failing_or_stale_proposals_are_not_applied(project):
+    wrong = fix.Edit(path="capacity.py", old="math.ceil(", new="math.floor(1 + ")
+    failing = fix.propose_fix(fixer([wrong]), project, local_runner)
+    with pytest.raises(ValueError, match="did not pass"):
+        fix.apply(failing)
+    good = fix.propose_fix(fixer([GOOD]), project, local_runner)
+    (project / "capacity.py").write_bytes((project / "capacity.py").read_bytes() + b"# mine\n")
+    with pytest.raises(ValueError, match="changed since"):
+        fix.apply(good)
+
+
+def test_apply_needs_the_word_yes(project, tmp_path, monkeypatch, capsys):
+    proposal = fix.propose_fix(fixer([GOOD]), project, local_runner)
+    saved = tmp_path / "p.json"
+    saved.write_text(proposal.model_dump_json(), encoding="utf-8")
+    original = (project / "capacity.py").read_bytes()
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    cli.main(["apply", str(saved)])
+    assert (project / "capacity.py").read_bytes() == original
+    assert "not applied" in capsys.readouterr().out
+
+
+def test_planning_is_a_recorded_workflow(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+
+    class Planner:
+        def with_structured_output(self, schema):
+            return RunnableLambda(lambda _: schema(tasks=[task("B", "A"), task("A")]))
+
+    service = RunService(RunStore(tmp_path / "r.db"),
+                         lambda: Context(env={}, model_factory=lambda name: Planner()))
+    job, outcome = service.execute("plan", {"goal": "ship the first version", "project": "p"})
+    assert service.store.get(job)["status"] == "succeeded"
+    assert outcome.summary == "Tasks: 2"
+    assert [t.title for t in TaskStore(tmp_path / "m.db").tasks("p")] == ["A", "B"]
+
+
+def test_sandbox_is_locked_down_and_gets_no_secrets(tmp_path):
+    args = " ".join(sandbox.command(tmp_path, "n"))
+    for flag in ["--network none", "--cap-drop ALL", "--read-only", "no-new-privileges",
+                 "--pids-limit", "--memory", "--user"]:
+        assert flag in args
+    (tmp_path / "src").mkdir()
+    for name in [".env", "forgemind.db", "app.py"]:
+        (tmp_path / "src" / name).write_text("x")
+    sandbox.copy_project(tmp_path / "src", tmp_path / "copy")
+    assert [p.name for p in (tmp_path / "copy").iterdir()] == ["app.py"]

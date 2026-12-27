@@ -6,7 +6,7 @@ what was decided, and make its owner a stronger engineer.
 
 It is not only a proposal checker. Proposal scrutiny is the first workflow.
 
-**Last updated:** 27 Dec 2026 · **Target:** a working release on 1 Jan 2027 · **Next hard date:** hackathon, 4–5 Jan
+**Last updated:** 27 Dec 2026 · **Target:** a working release on 31 Dec 2026 · **Next hard date:** hackathon, 4–5 Jan
 
 ## Status
 
@@ -22,13 +22,15 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Research: web and papers | 2 | arXiv and OpenAlex run live 27 Dec. Web search (Tavily) not yet run live |
 | Citation checking | 2 | Code checks the quote is in the named source; a second model call judges support. Ran live; no claim has been checked by hand yet |
 | Repository intelligence | 2 | Clone, Python symbol index, search and read loop, checked `file:line`. Cloning tried on a real repository; no live model run yet. No imports map, issues or pull requests |
-| Engineering planning and execution | 5 | |
+| Engineering planning and execution | 2 | Goal to ordered tasks; pytest in Docker with no network; one-step fix, tried on a copy and applied only after `yes`. Python only. Not run with a live model or on Docker Desktop |
 | Persistent memory | 1 | SQLite, approval, project isolation tested across processes. One live run (27 Dec) applied a saved decision and cited it |
 | Mentor mode | 5 | |
-| Hackathon and open-source workflows | 5 | Event rules can be passed with `--context` |
-| Web interface / API | 5 | |
+| Rulebook or brief check (any event or project) | 2 | Extracts rules, deadlines, judging points; checks an idea; code verifies quotes, adds points and lists missed rule sentences. No live model run yet |
+| Open-source workflow | 5 | |
+| Run service and API | 1 | One history for all workflows, live step events, local only. One live scrutiny run succeeded through it (27 Dec) |
+| Web interface | 2 | React: start all three workflows, live steps, findings with evidence, memory approval. Tried in a browser with a fake model; no automated UI tests |
 | Evaluation | 3 | One answer key (`rasta`), scored by hand. No automated scoring |
-| Observability | 3 | Logs, token and time counts |
+| Observability | 3 | Step events, run history, token and time counts |
 
 ## Known weaknesses
 
@@ -42,7 +44,11 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 - Computed figures are attached to the run, not to individual findings. A finding can still state a different number.
 - "Quote found" does not mean the quote supports the claim.
 - PDF line-break hyphens and curly quotes can cause a false "NOT FOUND".
-- A quota error part-way through a scrutiny loses the finished reviews (no checkpointing).
+- Rulebook check: tables and columns in other PDFs may extract badly, and scanned PDFs need OCR. Its "read these yourself" list only catches English wording such as must or prohibited. The web form takes pasted text, not files.
+- Sandbox: only the standard library and pytest are installed, so projects with other dependencies need a custom image. A fix that passes tests can still be wrong: read the diff.
+- The backup model switches on a daily quota error. Tested with the Google library's error class and a made-up response body; not yet seen live.
+- After a switch, one report can mix two models; the footer lists both but not which wrote what.
+- A quota error on every model part-way through a scrutiny loses the finished reviews (no checkpointing).
 - Model errors that cannot succeed on retry (bad key) are still retried twice.
 - `baseline` gets no computed capacity figures, so comparing it with `panel` is not like for like.
 - The canteen and clinic cases and their answer keys are not in this folder, so those results cannot be reproduced.
@@ -124,63 +130,11 @@ Retrieval is filtered by project first, then ranked with SQLite full-text search
 
 ## Plan to 1 January
 
-Each day ends with tests passing, one live run, and this file updated. A milestone counts only when its acceptance test passes.
+Daily milestones, acceptance criteria and risks are in [docs/PLAN.md](docs/PLAN.md).
 
-### 27 Dec: foundations and research (code done, live check open)
-- **Files:** `logic.py`, `research/`, `tests/`
-- **Accept:** `--check-search` passes for all three providers; on 3 questions, you open 10 cited claims and at least 8 are fairly stated by the source
-- **Risk:** provider response formats are taken from documentation, not yet seen live
-
-### 28 Dec: project memory ✅ passed 27 Dec
-- **Files:** new `memory/`; small changes to both entry points
-- **Depends on:** run records
-- **Tasks:** SQLite schema; propose → approve → save; retrieve by project; `decide`, `recall`, `forget`; give relevant entries to scrutiny and research
-- **Accept:** a decision saved in one process is used correctly in a later one; another project's entries never appear
-- **Tests:** schema, isolation between projects, superseding, unapproved entries never retrieved
-- **Deliverable:** `python -m forgemind.memory`
-- **Risk:** irrelevant entries polluting prompts
-
-### 29 Dec: repository intelligence (first version 27 Dec, live check open)
-- **Files:** new `repo/`
-- **Depends on:** shared claim checking
-- **Tasks:** clone, file map, symbol and import index, search, question and issue investigation with `file:line` citations
-- **Accept:** on `jruere/multiprocessing-logging` before fix #58, cites the faulty `except` clause in `_receive`; every citation exists. (It has one source file, so naming files alone would prove nothing)
-- **Still to build after this:** imports and dependency map, reading issues and pull requests from GitHub
-- **Tests:** fixture repository, path escape, symlinks, huge and binary files
-- **Deliverable:** `python -m forgemind.repo <url> "question"`
-- **Risk:** large repositories exceed context or quota
-
-### 30 Dec: planning and safe execution
-- **Files:** new `execution/`, `Dockerfile.sandbox`
-- **Depends on:** memory, repo
-- **Tasks:** goal → tasks with dependencies; track status; run pytest in Docker; explain failures; propose a diff; apply on approval
-- **Accept:** a planted bug is found from a failing test, and the approved diff makes it pass
-- **Tests:** dependency cycles, no network inside sandbox, timeout, nothing changes without approval
-- **Deliverable:** `python -m forgemind.execution`
-- **Risk:** Docker on Windows; dependency installation inside a sandbox with no network. First version: Python projects only
-
-### 31 Dec: interface and mentor mode
-- **Files:** new `api/`, `web/`, `mentor/`
-- **Depends on:** the four workflows above
-- **Tasks:** start a run, watch progress, read reports, approve memory and diffs; mentor asks for your approach before showing its own
-- **Accept:** every workflow usable from the browser; the mentor never reveals its answer first
-- **Tests:** API with fake model, approval cannot be bypassed, local-only binding
-- **Deliverable:** `uvicorn` command and a page
-- **Risk:** largest day. Cut polish, not function
-
-### 1 Jan: hackathon and open-source workflows, evaluation, release
-- **Files:** new `hackathon/`, `evals/run.py`
-- **Depends on:** research, repo, memory
-- **Tasks:** rulebook → requirements with quoted rules; judging-criteria review; GitHub issue → contribution plan; eval runner over all workflows; clean install from scratch
-- **Accept:** rules are quoted correctly from a real rulebook; eval report shows pass rate, tokens, time, failures
-- **Deliverable:** tagged 0.9 release
-- **Risk:** free-tier quota may not cover a full eval run
-
-### Parallel work
-Repository indexing, memory schema and the web page shell do not depend on each other.
-
-### Proposed to leave until after 1 Jan (not yet agreed)
-Autonomous multi-file code changes; posting to GitHub (comments, pull requests); full-text PDF paper parsing; embeddings and reranking; MCP; cloud deployment; running non-Python test suites; free-form debate between specialists.
+Proposed to leave until after 1 Jan (not yet agreed): autonomous multi-file code changes;
+posting to GitHub; full-text PDF paper parsing; embeddings and reranking; MCP; cloud
+deployment; running non-Python test suites; open-ended debate between specialists.
 
 ## Setup (Windows PowerShell)
 
@@ -205,6 +159,9 @@ The tests need no key.
 ## Run
 
 ```powershell
+# web interface: then open http://127.0.0.1:8000 (this computer only; there is no login)
+.\.venv\Scripts\python.exe -m forgemind.api
+
 # research: test the search keys first (uses no model quota)
 .\.venv\Scripts\python.exe -m forgemind.research "hybrid retrieval" --check-search
 .\.venv\Scripts\python.exe -m forgemind.research "When does hybrid retrieval beat pure vector search?"
@@ -218,6 +175,15 @@ The tests need no key.
 # repository (read-only; 2 to 5 model calls)
 .\.venv\Scripts\python.exe -m forgemind.repo https://github.com/jruere/multiprocessing-logging "On newer Python versions the receiver thread no longer exits cleanly when its queue is closed. Which lines are responsible, and why?" --ref 3449c4e785bb61c99111c05e69c2dba0c2ab6cd1
 
+# rulebook or project brief (1 model call, 2 with --idea)
+.\.venv\Scripts\python.exe -m forgemind.rulebook rules.pdf --idea idea.md --project my-event
+
+# tasks, sandboxed tests and approved fixes (Docker Desktop must be running)
+.\.venv\Scripts\python.exe -m forgemind.execution plan "Add CSV export with tests" --project demo
+.\.venv\Scripts\python.exe -m forgemind.execution build-sandbox   # once
+.\.venv\Scripts\python.exe -m forgemind.execution test evals\demo_bug
+.\.venv\Scripts\python.exe -m forgemind.execution fix evals\demo_bug    # then: apply runs\<file>-fix.json
+
 # scrutiny
 .\.venv\Scripts\python.exe -m forgemind.cli proposal.pdf --members 3 --hours 12 --mode panel
 ```
@@ -225,13 +191,23 @@ The tests need no key.
 | Command | Model calls, before retries |
 | --- | --- |
 | research | 3 |
+| rulebook | 1, or 2 with an idea |
+| repository | 3 to 6 |
 | scrutiny `baseline` | 1 |
 | scrutiny `panel` | 5 |
 | scrutiny `critic` (default) | 6 when clean, 14 at most |
 
+When a model's daily quota is used up, the next one in `FORGEMIND_BACKUP_MODEL` takes over (default: 3.5 Flash Lite, then 3.8 Flash), and the report footer names what answered.
+
 `--context file` adds background. `--project name` groups runs and selects that project's memory (scrutiny defaults to the file name; `--no-memory` turns it off for scrutiny, useful when comparing modes). Memory lives in `forgemind.db`, which is private and ignored by Git; approved entries are sent to the model. Each run writes `.md` and `.json` to `runs/`, including the full input and retrieved text, so treat `runs/` as private. Free API tiers may use your inputs to improve products; your search queries also go to Tavily, arXiv and OpenAlex.
 
+The interface is prebuilt, so running it needs no Node. To change it: `cd web`, `npm install`,
+`npm run build`.
+
 ## Reading the code
+
+Start here: `core/workflows.py` (what can run) → `core/context.py` (what a run is given) →
+`core/runs.py` (how it is recorded) → `api/app.py` (HTTP, no logic).
 
 Scrutiny: `schemas.py` → `state.py` → `graph.py` (fan-out, fan-in, `Send`) → `nodes.py` (model calls) → `logic.py` (no LLM).
 

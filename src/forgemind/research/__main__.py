@@ -4,17 +4,14 @@ import argparse
 import logging
 import os
 import sys
-import time
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from langchain.chat_models import init_chat_model
-from langchain_core.callbacks import UsageMetadataCallbackHandler
 
 from .. import memory
-from . import report
-from .graph import build_research_graph, initial_state
+from ..core.context import Context
+from ..core.runs import RunService, RunStore
 from .search import providers_from_env
 
 
@@ -46,32 +43,19 @@ def main():
     logging.basicConfig(level=logging.WARNING, format="  %(message)s")
     logging.getLogger("forgemind").setLevel(logging.INFO)
 
-    with httpx.Client(timeout=30, headers={"User-Agent": "ForgeMind/0.2"}) as client:
-        providers = providers_from_env(os.environ, client)
+    with httpx.Client(timeout=30, headers={"User-Agent": "ForgeMind/0.3"}) as client:
         if args.check_search:
-            sys.exit(check_search(providers, args.question))
-        name = os.getenv("FORGEMIND_MODEL", "google_genai:gemini-3.8-flash")
-        context = Path(args.context).read_text(encoding="utf-8-sig") if args.context else ""
-        recalled = memory.Store(memory.default_path()).relevant(args.question, args.project)
-        if recalled:
-            print(f"  memory: {', '.join(f'M{e.id}' for e in recalled)}")
-            context = f"{context}\n\n{memory.context_block(recalled)}".strip()
-        usage = UsageMetadataCallbackHandler()
-        start = time.time()
-        try:
-            graph = build_research_graph(init_chat_model(name, max_retries=1), providers)
-            state = graph.invoke(
-                initial_state(args.question, context),
-                {"callbacks": [usage],
-                 "max_concurrency": int(os.getenv("FORGEMIND_CONCURRENCY", "3"))},
-            )
-        except Exception as exc:
-            sys.exit(f"\nRun failed: {type(exc).__name__}: {exc}")
-    tokens = sum(u.get("total_tokens", 0) for u in usage.usage_metadata.values())
-    run = report.build(state, model=name, tokens=tokens, seconds=time.time() - start)
-    out = report.save(run, Path("runs"))
-    print(f"\nSources: {len(run.sources)} | claims: {len(run.claims)} | problems: {len(run.errors)}")
-    print(f"Saved {out}")
+            sys.exit(check_search(providers_from_env(os.environ, client), args.question))
+
+    context = Path(args.context).read_text(encoding="utf-8-sig") if args.context else ""
+    service = RunService(RunStore(memory.default_path()), Context)
+    try:
+        _, outcome = service.execute("research", {
+            "question": args.question, "context": context, "project": args.project})
+    except Exception as exc:
+        sys.exit(f"\nRun failed: {type(exc).__name__}: {exc}")
+    print(f"\n{outcome.summary}")
+    print(f"Saved {outcome.save(Path('runs'))}")
 
 
 if __name__ == "__main__":

@@ -35,20 +35,27 @@ def _git(*args: str, cwd: Path | None = None) -> str:
     return done.stdout.strip()
 
 
+def parse_github(target: str) -> tuple[str, str] | None:
+    """(owner, name) for a well-formed GitHub URL, otherwise None."""
+    match = GITHUB.fullmatch(target.strip())
+    if not match or {".", ".."} & set(match.groups()):
+        return None
+    return match.group(1), match.group(2)
+
+
 def fetch(target: str, ref: str | None, cache: Path) -> Path:
     """A local folder is used as it is. A GitHub URL is cloned into the cache."""
-    # Decide from the text first: Windows treats "https://github.com/../.." as a real folder.
-    remote = "://" in target or target.startswith(("git@", "-"))
-    if not remote and Path(target).is_dir():
+    # A URL is never a folder. Windows would resolve "https://github.com/../.." to ".".
+    if "://" not in target and Path(target).is_dir():
         if ref:
             raise RepoError("--ref works with GitHub URLs only; it would change your folder")
         return Path(target).resolve()
-    match = GITHUB.fullmatch(target.strip())
-    if not match or {".", ".."} & set(match.groups()):
+    repo = parse_github(target)
+    if not repo:
         raise RepoError("give a local folder or https://github.com/<owner>/<name>")
     if ref and not re.fullmatch(r"[0-9a-fA-F]{40}|[A-Za-z][\w./-]*", ref):
         raise RepoError("--ref must be a full 40-character commit id, a tag or a branch")
-    owner, name = match.groups()
+    owner, name = repo
     folder = cache / f"{owner}__{name}__{ref or 'head'}".replace("/", "_")
     if not (folder / ".git").is_dir():
         cache.mkdir(parents=True, exist_ok=True)
