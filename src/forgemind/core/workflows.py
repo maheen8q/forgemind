@@ -198,7 +198,12 @@ def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
     if commit:
         ctx.emit(f"commit {commit[:10]}")
     repo = Repo(folder)
-    ctx.emit(f"indexed {len(repo.files)} files, {len(repo.symbols)} symbols")
+    meta = repo.summary_metadata()
+    kinds_note = ", ".join(f"{k}={v}" for k, v in meta["by_kind"].items()) or "none"
+    ctx.emit(
+        f"indexed {meta['total_files']} files ({kinds_note}), "
+        f"{meta['total_symbols']} symbols, {meta['skipped_count']} skipped"
+    )
     question = inputs.question
     recalled = ctx.recall(question, inputs.project)
     if recalled:
@@ -212,13 +217,33 @@ def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
     at = f" commit={commit[:10]}" if commit else ""
     footer = (f"\n---\nrun={run_id}{at} model={ctx.answered_by()} tokens={tokens} "
               f"seconds={time.time() - start:.0f}\n")
-    body = repo_markdown(inputs.target, inputs.ref, state)
-    saved = {**state, "findings": [f.model_dump() for f in state["findings"]],
-             "schema_version": 1, "run_id": run_id, "target": inputs.target,
-             "ref": inputs.ref, "commit": commit, "model": ctx.answered_by(), "tokens": tokens}
+    body = repo_markdown(inputs.target, inputs.ref, state, repo=repo)
+    inv_status = state.get("investigation_status", "insufficient_evidence")
+    evidence_ok = bool(state.get("evidence_sufficient"))
+    repo_kind = state.get("repo_kind", meta["repo_kind"])
+    saved = {
+        **state,
+        "findings": [f.model_dump() for f in state["findings"]],
+        "schema_version": 1,
+        "run_id": run_id,
+        "target": inputs.target,
+        "ref": inputs.ref,
+        "commit": commit,
+        "model": ctx.answered_by(),
+        "tokens": tokens,
+        "repo_metadata": meta,
+        "investigation_status": inv_status,
+        "evidence_sufficient": evidence_ok,
+        "skipped_files": [s.model_dump() for s in repo.skipped_files],
+    }
     verified = sum(f.verified for f in state["findings"])
     disputed = sum(f.review in ("overstated", "wrong") for f in state["findings"])
-    summary = f"Citations checked: {verified}/{len(state['findings'])} | disputed: {disputed}"
+    summary = (
+        f"Status: {inv_status} [{repo_kind}] | "
+        f"citations: {verified}/{len(state['findings'])} | disputed: {disputed}"
+    )
+    if not evidence_ok and state.get("errors"):
+        summary += f" | note: {str(state['errors'][-1])[:120]}"
     return Outcome(run_id, "repo", summary,
                    body + footer, saved)
 

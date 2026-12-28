@@ -4,7 +4,9 @@ import ast
 import os
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -12,10 +14,41 @@ GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "runs", "dist", "build",
              ".forgemind"}
 SECRET = re.compile(r"^\.env(\..*)?$|\.(pem|key|pfx|p12|db|sqlite3?)$|^id_(rsa|ed25519)$")
+BINARY_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tiff",
+    ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".webm",
+    ".pdf", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar",
+    ".whl", ".egg", ".so", ".dll", ".dylib", ".exe", ".bin", ".o", ".a", ".pyc", ".pyo",
+    ".class", ".jar", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+    ".stl", ".obj", ".fbx", ".glb", ".gltf", ".step", ".stp", ".blend", ".pkl", ".pt", ".onnx",
+}
+DOC_EXTS = {".md", ".markdown", ".rst", ".adoc", ".txt"}
+DOC_NAMES = {"license", "licence", "copying", "notice", "authors", "changelog",
+             "contributing", "roadmap", "architecture", "todo", "security"}
+MANIFEST_NAMES = {
+    "pyproject.toml", "setup.py", "setup.cfg", "pipfile", "poetry.lock", "uv.lock",
+    "package.json", "cargo.toml", "go.mod", "go.sum", "pom.xml", "build.gradle",
+    "build.gradle.kts", "gemfile", "composer.json", "environment.yml", "environment.yaml",
+    "makefile", "cmakelists.txt", "dockerfile", "platformio.ini", "meson.build",
+}
+CONFIG_EXTS = {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".envrc"}
+CONFIG_NAMES = {".gitignore", ".gitattributes", ".editorconfig", ".dockerignore",
+                ".flake8", ".pylintrc", ".pre-commit-config.yaml", "pytest.ini"}
+SOURCE_EXTS = {
+    ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".ino",
+    ".rs", ".go", ".java", ".kt", ".kts", ".cs", ".rb", ".php", ".swift", ".scala",
+    ".sh", ".bash", ".zsh", ".ps1", ".bat", ".cmd",
+    ".sql", ".html", ".htm", ".css", ".scss", ".sass", ".less", ".vue", ".svelte",
+    ".lua", ".r", ".m", ".jl", ".dart", ".zig", ".urdf", ".xacro", ".sdf",
+}
+ASSET_EXTS = {".svg", ".csv", ".tsv", ".xml"}
 MAX_FILE_BYTES = 200_000
 MAX_FILES = 2000
 MAX_READ_LINES = 150
 MAX_MATCHES = 30
+
+FileKind = Literal["readme", "doc", "manifest", "config", "source", "test", "asset", "other"]
 
 
 class RepoError(RuntimeError):
@@ -79,38 +112,166 @@ class Symbol(BaseModel):
     end: int
 
 
+class FileInfo(BaseModel):
+    path: str
+    kind: FileKind
+    lines: int
+    size_bytes: int
+    is_empty: bool
+    extension: str = ""
+
+
+class SkippedFile(BaseModel):
+    path: str
+    reason: str
+
+
+def classify_file(rel_path: str) -> FileKind:
+    """Classify a repository-relative POSIX path without requiring AST parsing."""
+    p = Path(rel_path)
+    name = p.name.lower()
+    stem = p.stem.lower()
+    ext = p.suffix.lower()
+    parts = [part.lower() for part in p.parts[:-1]]
+
+    if name in {".gitkeep", ".keep"}:
+        return "other"
+    if stem == "readme" and (ext in DOC_EXTS or ext == ""):
+        return "readme"
+    if (name in MANIFEST_NAMES
+            or name.startswith(("requirements", "dockerfile", "docker-compose"))
+            and ext in {"", ".txt", ".in", ".yml", ".yaml"}):
+        return "manifest"
+    is_test_dir = any(part in {"tests", "test", "__tests__", "spec"} for part in parts)
+    is_test_name = (name.startswith("test_") or stem.endswith("_test")
+                    or ".test." in name or ".spec." in name)
+    if ext in SOURCE_EXTS:
+        return "test" if (is_test_dir or is_test_name) else "source"
+    if ext in DOC_EXTS or stem in DOC_NAMES or name in DOC_NAMES:
+        return "doc"
+    if name in CONFIG_NAMES or ext in CONFIG_EXTS or name.startswith((".eslintrc", ".prettierrc")):
+        return "config"
+    if ext in ASSET_EXTS:
+        return "asset"
+    return "other"
+
+
+def _file_priority(info: FileInfo) -> tuple[int, int, int, int, str]:
+    """Deterministic reading priority: README -> manifests -> docs -> config -> source -> tests."""
+    p = Path(info.path)
+    depth = len(p.parts) - 1
+    stem = p.stem.lower()
+    empty_penalty = 1 if info.is_empty else 0
+
+    if info.kind == "readme":
+        tier = 0 if depth == 0 else 1
+    elif info.kind == "manifest":
+        tier = 2 if depth == 0 else 3
+    elif info.kind == "doc":
+        high_signal = any(k in stem for k in ("arch", "design", "spec", "roadmap", "plan", "overview"))
+        low_signal = stem in {"license", "licence", "copying", "changelog"}
+        tier = 4 if high_signal else (6 if low_signal else 5)
+    elif info.kind == "config":
+        tier = 8 if p.name.startswith(".") else 7
+    elif info.kind == "source":
+        entry = stem in {"main", "__main__", "app", "index", "server", "cli", "run", "init"}
+        tier = 9 if entry else 10
+    elif info.kind == "test":
+        tier = 11
+    elif info.kind == "asset":
+        tier = 12
+    else:
+        tier = 13
+
+    return (empty_penalty, tier, depth, 0 if info.lines > 0 else 1, info.path)
+
+
 class Repo:
     """An in-memory snapshot. Only files indexed here can be searched or read."""
 
     def __init__(self, root: Path):
         self.files: dict[str, list[str]] = {}
-        self.skipped = 0
-        for folder, dirs, names in os.walk(root, followlinks=False):
-            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.endswith(".egg-info")
-                             and not Path(folder, d).is_symlink())
+        self.file_meta: dict[str, FileInfo] = {}
+        self.skipped_files: list[SkippedFile] = []
+        self.directories: list[str] = []
+        root_resolved = Path(root)
+
+        for folder, dirs, names in os.walk(root_resolved, followlinks=False):
+            rel_folder = Path(folder).relative_to(root_resolved)
+            kept_dirs = []
+            for d in sorted(dirs):
+                if d in SKIP_DIRS or d.endswith(".egg-info"):
+                    continue
+                d_path = Path(folder, d)
+                if d_path.is_symlink():
+                    rel = d_path.relative_to(root_resolved).as_posix()
+                    self.skipped_files.append(SkippedFile(path=rel, reason="symlink"))
+                    continue
+                kept_dirs.append(d)
+                sub_rel = (rel_folder / d).as_posix()
+                if sub_rel and sub_rel != ".":
+                    self.directories.append(sub_rel)
+            dirs[:] = kept_dirs
+
             for name in sorted(names):
                 path = Path(folder, name)
-                text = self._text(path)
-                if text is None or len(self.files) >= MAX_FILES:
-                    self.skipped += 1
+                rel = path.relative_to(root_resolved).as_posix()
+                if len(self.files) >= MAX_FILES:
+                    self.skipped_files.append(SkippedFile(path=rel, reason="max_files_limit"))
                     continue
-                self.files[path.relative_to(root).as_posix()] = text.split("\n")
+                text, reason = self._read_safe(path)
+                if text is None:
+                    self.skipped_files.append(SkippedFile(path=rel, reason=reason or "unreadable"))
+                    continue
+                lines = text.split("\n")
+                try:
+                    size_bytes = path.stat().st_size
+                except OSError:
+                    size_bytes = len(text.encode("utf-8", errors="replace"))
+                is_empty = not any(line.strip() for line in lines)
+                self.files[rel] = lines
+                self.file_meta[rel] = FileInfo(
+                    path=rel,
+                    kind=classify_file(rel),
+                    lines=0 if is_empty and len(lines) == 1 and lines[0] == "" else len(lines),
+                    size_bytes=size_bytes,
+                    is_empty=is_empty,
+                    extension=path.suffix.lower(),
+                )
+
+        self.skipped = len(self.skipped_files)
+        self.directories.sort()
+        # Python AST symbols aid navigation but are never required to read repository content.
         self.symbols = [s for p in self.files if p.endswith(".py") for s in self._symbols(p)]
 
     @staticmethod
-    def _text(path: Path) -> str | None:
-        """None for anything we should not send to a model: links, secrets, binaries."""
-        if path.is_symlink() or SECRET.search(path.name.lower()):
-            return None
+    def _read_safe(path: Path) -> tuple[str | None, str | None]:
+        """Return (text, None) for safe readable text, else (None, skip_reason)."""
+        if path.is_symlink():
+            return None, "symlink"
+        lower_name = path.name.lower()
+        if SECRET.search(lower_name):
+            return None, "secret_pattern"
+        if path.suffix.lower() in BINARY_EXTS:
+            return None, "binary_extension"
         try:
-            if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
-                return None
+            if not path.is_file():
+                return None, "not_regular_file"
+            size = path.stat().st_size
+            if size > MAX_FILE_BYTES:
+                return None, f"too_large ({size} bytes > {MAX_FILE_BYTES})"
             data = path.read_bytes()
-        except OSError:
-            return None
+        except OSError as exc:
+            return None, f"read_error: {type(exc).__name__}"
         if b"\0" in data:
-            return None
-        return data.decode("utf-8", errors="replace").replace("\r\n", "\n").removesuffix("\n")
+            return None, "binary_content"
+        text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").removesuffix("\n")
+        return text, None
+
+    @classmethod
+    def _text(cls, path: Path) -> str | None:
+        """None for anything we should not send to a model: links, secrets, binaries."""
+        return cls._read_safe(path)[0]
 
     def _symbols(self, path: str) -> list[Symbol]:
         try:
@@ -132,13 +293,88 @@ class Repo:
         visit(tree, "")
         return found
 
+    @property
+    def has_source_code(self) -> bool:
+        return any(m.kind in {"source", "test"} and not m.is_empty for m in self.file_meta.values())
+
+    @property
+    def has_meaningful_content(self) -> bool:
+        return any(m.kind != "other" and not m.is_empty for m in self.file_meta.values())
+
+    @property
+    def is_doc_only(self) -> bool:
+        has_docs = any(m.kind in {"readme", "doc"} and not m.is_empty for m in self.file_meta.values())
+        return not self.has_source_code and has_docs
+
+    @property
+    def repo_kind(self) -> str:
+        if not self.has_meaningful_content:
+            return "empty"
+        has_src = self.has_source_code
+        has_docs = any(m.kind in {"readme", "doc"} and not m.is_empty for m in self.file_meta.values())
+        if has_src and has_docs:
+            return "mixed"
+        if has_src:
+            return "source_only"
+        if has_docs:
+            return "documentation_only"
+        return "config_only"
+
+    def priority_files(self, kinds: set[str] | None = None,
+                       include_empty: bool = False,
+                       limit: int | None = None) -> list[FileInfo]:
+        items = [
+            m for m in self.file_meta.values()
+            if (kinds is None or m.kind in kinds)
+            and (include_empty or not m.is_empty)
+        ]
+        items.sort(key=_file_priority)
+        return items[:limit] if limit is not None else items
+
+    def summary_metadata(self) -> dict:
+        by_kind = dict(sorted(Counter(m.kind for m in self.file_meta.values()).items()))
+        non_empty_by_kind = dict(sorted(
+            Counter(m.kind for m in self.file_meta.values() if not m.is_empty).items()
+        ))
+        return {
+            "total_files": len(self.files),
+            "total_symbols": len(self.symbols),
+            "skipped_count": len(self.skipped_files),
+            "directories": list(self.directories),
+            "by_kind": by_kind,
+            "non_empty_by_kind": non_empty_by_kind,
+            "repo_kind": self.repo_kind,
+            "has_source_code": self.has_source_code,
+            "has_meaningful_content": self.has_meaningful_content,
+        }
+
     def overview(self, limit: int = 12_000) -> str:
         by_path: dict[str, list[str]] = {}
         for s in self.symbols:
             by_path.setdefault(s.path, []).append(f"  {s.name} {s.start}-{s.end}")
-        lines = []
-        for path, content in self.files.items():
-            lines += [f"{path} ({len(content)} lines)", *by_path.get(path, [])]
+        meta = self.summary_metadata()
+        kinds_str = ", ".join(f"{k}={v}" for k, v in meta["by_kind"].items()) or "none"
+        lines = [
+            f"Repository kind: {meta['repo_kind']}",
+            f"Indexed files: {meta['total_files']} ({kinds_str})",
+            f"Python symbols: {meta['total_symbols']} (symbols aid navigation only; docs/config/non-Python files are readable directly)",
+            f"Skipped files: {meta['skipped_count']}",
+        ]
+        if self.directories:
+            lines.append(f"Directories: {', '.join(self.directories[:40])}")
+        lines.append("")
+        lines.append("Files:")
+        for info in self.priority_files(include_empty=True):
+            tag = f"{info.kind}, {info.lines} lines" + (", empty" if info.is_empty else "")
+            lines.append(f"{info.path} [{tag}]")
+            lines.extend(by_path.get(info.path, []))
+        if self.skipped_files:
+            lines.append("")
+            lines.append("Skipped:")
+            for s in self.skipped_files[:20]:
+                lines.append(f"{s.path} ({s.reason})")
+            if len(self.skipped_files) > 20:
+                lines.append(f"... {len(self.skipped_files) - 20} more skipped")
         text = "\n".join(lines)
         return text if len(text) <= limit else text[:limit] + "\n... (list cut; use search)"
 
@@ -156,7 +392,8 @@ class Repo:
     def span(self, path: str, start: int, end: int) -> tuple[int, int] | None:
         """The line range that would actually be read, or None."""
         lines = self.files.get(path)
-        if lines is None:
+        meta = self.file_meta.get(path)
+        if lines is None or (meta is not None and meta.is_empty):
             return None
         start = max(1, start)
         end = min(end, len(lines), start + MAX_READ_LINES - 1)
