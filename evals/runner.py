@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from dotenv import load_dotenv
+
 from forgemind import nodes
 from forgemind.core.context import Context
 from forgemind.core.runs import RunService, RunStore
@@ -91,7 +93,14 @@ def _is_quota_error(error: str | None) -> bool:
     if not error:
         return False
     low = error.lower()
-    return any(tok in low for tok in ("quotaexhausted", "perday", "daily quota", "all models unavailable"))
+    return any(tok in low for tok in (
+        "quotaexhausted",
+        "perday",
+        "daily quota",
+        "all models unavailable",
+        "api key required",
+        "missing api key",
+    ))
 
 
 def _count_failovers(store: RunStore, run_id: str) -> int:
@@ -359,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             nodes.RETRY_WAITS = orig_waits
     else:
+        load_dotenv()
         cases = discover_cases(CASES_DIR, only=args.case)
         if not cases:
             print(

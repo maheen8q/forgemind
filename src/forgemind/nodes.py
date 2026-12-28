@@ -10,6 +10,7 @@ import time
 import httpx
 
 from langchain_core.exceptions import ModelError
+from pydantic import ValidationError
 
 from . import logic, prompts
 from .schemas import (
@@ -55,6 +56,9 @@ def ask(model, schema, system: str, user: str):
                 raise QuotaExhausted("Daily quota used up for this model.") from exc
             known = isinstance(exc, ModelError)
             if known and not exc.is_retryable:
+                raise
+            # Missing API keys / bad constructor config are permanent: fail immediately.
+            if isinstance(exc, ValidationError) and "api key" in str(exc).lower():
                 raise
             switchable = (
                 known

@@ -136,3 +136,57 @@ def test_stress_runner_stops_immediately_on_all_models_quota_exhausted(tmp_path)
     assert len(results) == 1
     assert results[0].passed is False
     assert "QuotaExhausted" in (results[0].error or "") or "PerDay" in (results[0].error or "")
+
+
+def test_missing_api_key_validation_error_fails_immediately_without_retries(monkeypatch):
+    from pydantic import BaseModel, ValidationError
+
+    slept = []
+    monkeypatch.setattr(nodes.time, "sleep", slept.append)
+    monkeypatch.setattr(nodes, "RETRY_WAITS", (10, 30))
+
+    class _BadModel:
+        def with_structured_output(self, schema):
+            def boom(_):
+                raise ValidationError.from_exception_data(
+                    "ChatGoogleGenerativeAI",
+                    [{"type": "value_error", "loc": ("api_key",), "input": {},
+                      "ctx": {"error": ValueError("API key required")}}],
+                )
+            return RunnableLambda(boom)
+
+    class _Dummy(BaseModel):
+        text: str
+
+    with pytest.raises(Exception, match="API key required"):
+        nodes.ask(_BadModel(), _Dummy, "s", "u")
+    assert slept == []
+
+
+def test_eval_runner_stops_immediately_on_missing_api_key(tmp_path):
+    runner = _load_runner()
+    calls = []
+
+    def bad_factory(_name):
+        class _Bad:
+            def with_structured_output(self, schema):
+                def boom(_):
+                    calls.append(1)
+                    raise ValueError("API key required for Gemini Developer API")
+                return RunnableLambda(boom)
+        return _Bad()
+
+    service = RunService(
+        RunStore(tmp_path / "m.db"),
+        lambda: Context(env={"FORGEMIND_MODEL": "a", "FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=bad_factory),
+    )
+    results = runner.run_stress_cases(
+        service,
+        [("canteen", "Proposal 1"), ("clinic", "Proposal 2")],
+        mode="panel",
+        repeats=2,
+        stop_on_quota=True,
+    )
+    assert len(results) == 1
+    assert "API key required" in (results[0].error or "")
