@@ -1,5 +1,7 @@
 """SQLite session persistence in the same database as memory, tasks and runs."""
 
+from __future__ import annotations
+
 import json
 import sqlite3
 import uuid

@@ -293,3 +293,28 @@ def test_run_stage_rolls_back_when_attach_or_enqueue_fails(tmp_path, monkeypatch
         assert client.get(f"/api/sessions/{sid}").json()["runs"] == []
     finally:
         service.shutdown(wait=True)
+
+
+def test_no_class_shadows_builtin_types_without_future_annotations():
+    """Python 3.11-3.13 evaluate class annotations eagerly; prevent shadowing (e.g., def list)."""
+    import ast
+    from pathlib import Path
+
+    builtins_to_watch = {"list", "dict", "set", "tuple", "str", "int", "float", "bool", "type", "bytes"}
+    src_root = Path(__file__).parents[1] / "src" / "forgemind"
+    offenders = []
+    for path in sorted(src_root.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        has_future = any(
+            isinstance(n, ast.ImportFrom) and n.module == "__future__"
+            and any(a.name == "annotations" for a in n.names)
+            for n in tree.body
+        )
+        if has_future:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for m in node.body:
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in builtins_to_watch:
+                        offenders.append(f"{path.name}:{node.name}.{m.name}")
+    assert offenders == [], f"Add `from __future__ import annotations` to: {offenders}"
