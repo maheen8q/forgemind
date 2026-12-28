@@ -30,6 +30,23 @@ MAX_OUTPUT = 12_000
 MAX_REQ_BYTES = 20_000
 MAX_REQ_LINES = 100
 
+SANDBOX_SKIP_DIRS = {d.lower() for d in SKIP_DIRS} | {
+    ".ssh", ".aws", ".gnupg", ".kube", ".azure", ".config",
+    ".docker", ".gcloud", ".secrets", "secrets",
+}
+SANDBOX_SECRET = re.compile(
+    "|".join([
+        SECRET.pattern,
+        r"^id_(rsa|ed25519|dsa|ecdsa)$",
+        r"\.(p8|jks|keystore|kdbx|ovpn|ppk)$",
+        r"^\.(netrc|pypirc|npmrc|htpasswd|pgpass|git-credentials|dockercfg)$",
+        r"^(credentials|service[-_]account|client[-_]secret|gcp[-_]key|kubeconfig)([._-].*)?\.(json|ya?ml|toml|ini|conf|xml)$",
+        r"^kubeconfig$",
+        r"^secrets?\.(json|ya?ml|toml|ini|conf|txt|env)$",
+        r"^(authorized_keys|known_hosts)$",
+    ])
+)
+
 _UNSAFE_REQ = re.compile(
     r"(^\s*-|\b(git|hg|svn|bzr)\+|https?://|file://|ssh://|@)",
     re.IGNORECASE,
@@ -94,12 +111,15 @@ def copy_project(source: Path, destination: Path) -> None:
     """Copy without secrets, links or heavy folders."""
     total = 0
     for folder, dirs, names in os.walk(source, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not Path(folder, d).is_symlink()]
+        dirs[:] = [
+            d for d in dirs
+            if d.lower() not in SANDBOX_SKIP_DIRS and not Path(folder, d).is_symlink()
+        ]
         target = destination / Path(folder).relative_to(source)
         target.mkdir(parents=True, exist_ok=True)
         for name in names:
             path = Path(folder, name)
-            if path.is_symlink() or not path.is_file() or SECRET.search(name.lower()):
+            if path.is_symlink() or not path.is_file() or SANDBOX_SECRET.search(name.lower()):
                 continue
             total += path.stat().st_size
             if total > MAX_COPY_BYTES:

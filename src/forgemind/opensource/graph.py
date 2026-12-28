@@ -5,6 +5,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from ..logic import MIN_QUOTE_CHARS, quote_found
 from ..nodes import ask
 from ..repo.source import Repo
 from .issues import format_issue
@@ -39,6 +40,7 @@ class OpenSourceState(TypedDict):
     terms: list[str]
     read_paths: list[str]
     excerpts: str
+    read_ranges: list[tuple[str, int, int]]
     summary: str
     scope: str
     citations: list[Citation]
@@ -53,6 +55,7 @@ def initial_state(issue: IssueData) -> OpenSourceState:
         "terms": [],
         "read_paths": [],
         "excerpts": "",
+        "read_ranges": [],
         "summary": "",
         "scope": "",
         "citations": [],
@@ -69,10 +72,42 @@ def _tag(name: str, text: str) -> str:
     return f"<{name}>\n{safe}\n</{name}>"
 
 
-def verify_citations(drafts: list[CitationDraft], repo: Repo) -> list[Citation]:
+def _safe_rel_path(path: str) -> bool:
+    if not path or path.startswith(("/", "\\")):
+        return False
+    parts = path.replace("\\", "/").split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _quote_matches_line(quote: str, lines: list[str], line_no: int) -> bool:
+    """Require the quote on the cited line, or spanning across it (±1 line max)."""
+    idx = line_no - 1
+    if quote_found(quote, lines[idx], min_chars=MIN_QUOTE_CHARS):
+        return True
+    start = max(0, idx - 1)
+    end = min(len(lines), idx + 2)
+    # Multi-line quote must actually cross the cited line, not sit solely on a neighbor line.
+    if not quote_found(quote, " ".join(lines[start:end]), min_chars=MIN_QUOTE_CHARS):
+        return False
+    if idx > start and quote_found(quote, lines[start], min_chars=MIN_QUOTE_CHARS):
+        return False
+    if idx + 1 < end and quote_found(quote, lines[idx + 1], min_chars=MIN_QUOTE_CHARS):
+        return False
+    return True
+
+
+def verify_citations(
+    drafts: list[CitationDraft],
+    repo: Repo,
+    read_ranges: list[tuple[str, int, int]] | None = None,
+) -> list[Citation]:
     """Deterministically verify that every cited file, line and quote actually exists."""
     verified: list[Citation] = []
     for d in drafts:
+        if not _safe_rel_path(d.path):
+            verified.append(Citation(**d.model_dump(), verified=False,
+                                     check_note="file not found in repository"))
+            continue
         lines = repo.files.get(d.path)
         if lines is None:
             verified.append(Citation(**d.model_dump(), verified=False,
@@ -82,12 +117,18 @@ def verify_citations(drafts: list[CitationDraft], repo: Repo) -> list[Citation]:
             verified.append(Citation(**d.model_dump(), verified=False,
                                      check_note="line out of range"))
             continue
-        needle = " ".join(d.quote.split()).casefold()
-        window = " ".join(
-            lines[max(0, d.line - 3) : min(len(lines), d.line + 2)]
-        )
-        haystack = " ".join(window.split()).casefold()
-        if not needle or needle not in haystack:
+        if read_ranges is not None and not any(
+            p == d.path and a <= d.line <= b for p, a, b in read_ranges
+        ):
+            verified.append(Citation(**d.model_dump(), verified=False,
+                                     check_note="line was not read in excerpts"))
+            continue
+        needle = " ".join(d.quote.split())
+        if len(needle) < MIN_QUOTE_CHARS:
+            verified.append(Citation(**d.model_dump(), verified=False,
+                                     check_note=f"quote too short (min {MIN_QUOTE_CHARS} chars)"))
+            continue
+        if not _quote_matches_line(d.quote, lines, d.line):
             verified.append(Citation(**d.model_dump(), verified=False,
                                      check_note="quote not found at cited line"))
             continue
@@ -95,8 +136,11 @@ def verify_citations(drafts: list[CitationDraft], repo: Repo) -> list[Citation]:
     return verified
 
 
-def _gather_excerpts(repo: Repo, terms: list[str], paths: list[str]) -> str:
+def _collect_excerpts(
+    repo: Repo, terms: list[str], paths: list[str]
+) -> tuple[str, list[tuple[str, int, int]]]:
     chunks: list[str] = []
+    ranges: list[tuple[str, int, int]] = []
     used = 0
     seen_paths: list[str] = []
     for raw_path in paths[:MAX_READ_FILES]:
@@ -110,9 +154,17 @@ def _gather_excerpts(repo: Repo, terms: list[str], paths: list[str]) -> str:
                 chunks.append(block)
                 used += len(block)
                 for line in hits.splitlines():
-                    candidate = line.split(":", 1)[0]
-                    if candidate in repo.files and candidate not in seen_paths:
-                        if len(seen_paths) < MAX_READ_FILES:
+                    parts = line.split(":", 2)
+                    if len(parts) < 2:
+                        continue
+                    candidate = parts[0]
+                    if candidate in repo.files:
+                        try:
+                            hit_line = int(parts[1])
+                            ranges.append((candidate, hit_line, hit_line))
+                        except ValueError:
+                            pass
+                        if candidate not in seen_paths and len(seen_paths) < MAX_READ_FILES:
                             seen_paths.append(candidate)
     for path in seen_paths:
         span = repo.span(path, 1, LINES_PER_FILE)
@@ -122,7 +174,13 @@ def _gather_excerpts(repo: Repo, terms: list[str], paths: list[str]) -> str:
         if used + len(block) <= MAX_CODE_CHARS:
             chunks.append(block)
             used += len(block)
-    return "\n\n".join(chunks)
+            ranges.append((path, span[0], span[1]))
+    return "\n\n".join(chunks), ranges
+
+
+def _gather_excerpts(repo: Repo, terms: list[str], paths: list[str]) -> str:
+    excerpts, _ = _collect_excerpts(repo, terms, paths)
+    return excerpts
 
 
 def build_opensource_graph(model, repo: Repo):
@@ -137,8 +195,13 @@ def build_opensource_graph(model, repo: Repo):
         draft = ask(model, SearchPlanDraft, LOCATE_PROMPT, user)
         terms = draft.terms[:MAX_SEARCH_TERMS]
         paths = [p for p in draft.reads[:MAX_READ_FILES] if p in repo.files]
-        excerpts = _gather_excerpts(repo, terms, paths)
-        return {"terms": terms, "read_paths": paths, "excerpts": excerpts}
+        excerpts, read_ranges = _collect_excerpts(repo, terms, paths)
+        return {
+            "terms": terms,
+            "read_paths": paths,
+            "excerpts": excerpts,
+            "read_ranges": read_ranges,
+        }
 
     def plan_contribution(state: OpenSourceState):
         log.info("opensource: plan contribution")
@@ -150,7 +213,7 @@ def build_opensource_graph(model, repo: Repo):
         return {
             "summary": draft.issue_summary,
             "scope": draft.scope,
-            "citations": verify_citations(draft.citations, repo),
+            "citations": verify_citations(draft.citations, repo, read_ranges=state["read_ranges"]),
             "steps": draft.steps,
             "tests_to_add_or_run": draft.tests_to_add_or_run,
             "questions_for_maintainers": draft.questions_for_maintainers,

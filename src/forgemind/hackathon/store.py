@@ -99,6 +99,12 @@ class SessionStore:
         except sqlite3.IntegrityError:
             raise ValueError(f"run {run_id} is already attached to session {session_id}") from None
 
+    def detach(self, session_id: str, run_id: str) -> None:
+        self._write(
+            "DELETE FROM session_runs WHERE session_id=? AND run_id=?",
+            (session_id, run_id),
+        )
+
     def runs(self, session_id: str) -> list[AttachedRun]:
         rows = self._read(
             "SELECT seq, session_id, stage, run_id, input_run_ids, attached_at "

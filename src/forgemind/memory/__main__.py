@@ -8,25 +8,25 @@ from pathlib import Path
 from .store import KINDS, Store, default_path
 
 
-def propose(store: Store, record: Path, project: str | None) -> list[int]:
-    """Turn a saved scrutiny run's top risks into proposals. Code only, no model call."""
-    run = json.loads(record.read_text(encoding="utf-8"))
-    if not run.get("report") or "findings" not in run:
+def propose_record(store: Store, run: dict, project: str | None) -> list[int]:
+    """Turn a scrutiny run record dict into proposals. Code only, no model call."""
+    if not isinstance(run, dict) or not run.get("report") or "findings" not in run:
         raise ValueError("not a scrutiny run with a verdict")
     findings = {f["id"]: f for f in run["findings"]}
     project = project or run["project"]
-    seen = {e.text for e in store.entries(project, history=True)}
-    added = []
+    texts = []
     for finding_id in run["report"]["top_risks"]:
         finding = findings.get(finding_id)
         if not finding:
             continue
-        text = " ".join(f"{finding['title']}: {finding['claim']}".split())
-        if text not in seen:
-            added.append(store.add(text, "problem", project,
-                                   origin=run["run_id"], status="proposed"))
-            seen.add(text)
-    return added
+        texts.append(f"{finding['title']}: {finding['claim']}")
+    return store.add_proposed_unique(texts, "problem", project, origin=run["run_id"])
+
+
+def propose(store: Store, record: Path, project: str | None) -> list[int]:
+    """Turn a saved scrutiny run's top risks into proposals. Code only, no model call."""
+    run = json.loads(record.read_text(encoding="utf-8"))
+    return propose_record(store, run, project)
 
 
 def show(entries) -> None:

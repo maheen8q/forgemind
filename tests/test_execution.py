@@ -42,10 +42,14 @@ def test_broken_plans_save_nothing(drafts, tmp_path):
 
 
 def local_runner(folder):
+    env = {
+        **__import__("os").environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                            "--rootdir", str(folder), "-c", str(folder / "pytest.ini")],
-                          cwd=folder, capture_output=True, text=True,
-                          env={**__import__("os").environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                          cwd=folder, capture_output=True, text=True, env=env, timeout=60)
     return sandbox.TestRun(passed=done.returncode == 0, exit_code=done.returncode,
                            output=done.stdout)
 
@@ -171,7 +175,7 @@ def test_planning_is_a_recorded_workflow(tmp_path, monkeypatch):
                 ))
             return RunnableLambda(lambda _: schema(tasks=[task("B", "A"), task("A")]))
 
-    service = RunService(RunStore(tmp_path / "r.db"),
+    service = RunService(RunStore(tmp_path / "m.db"),
                          lambda: Context(env={}, model_factory=lambda name: Planner()))
     job, outcome = service.execute("plan", {"goal": "ship the first version", "project": "p"})
     assert service.store.get(job)["status"] == "succeeded"
@@ -189,6 +193,48 @@ def test_sandbox_is_locked_down_and_gets_no_secrets(tmp_path):
         (tmp_path / "src" / name).write_text("x")
     sandbox.copy_project(tmp_path / "src", tmp_path / "copy")
     assert [p.name for p in (tmp_path / "copy").iterdir()] == ["app.py"]
+
+
+def test_sandbox_excludes_sensitive_directories_and_credential_files(tmp_path):
+    src = tmp_path / "src"
+    for rel in [
+        "app.py",
+        "config.json",
+        "pkg/mod.py",
+        ".ssh/id_rsa",
+        ".SSH/config",
+        ".aws/credentials",
+        ".gnupg/secring.gpg",
+        ".kube/config",
+        ".azure/accessTokens.json",
+        ".config/gcloud/application_default_credentials.json",
+        ".docker/config.json",
+        "secrets/token.txt",
+        ".secrets/prod.env",
+        "credentials.json",
+        "service-account-prod.json",
+        "client_secret.json",
+        "kubeconfig",
+        "secrets.yaml",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".git-credentials",
+        "id_ecdsa",
+        "id_dsa",
+        "signing.p8",
+        "keystore.jks",
+        "vault.kdbx",
+        "authorized_keys",
+    ]:
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("secret-or-code")
+
+    dest = tmp_path / "copy"
+    sandbox.copy_project(src, dest)
+    copied = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file())
+    assert copied == ["app.py", "config.json", "pkg/mod.py"]
 
 
 def test_docker_inside_wsl(monkeypatch):

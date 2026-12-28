@@ -73,6 +73,39 @@ def test_verify_citations_flags_missing_or_wrong_lines(tmp_path):
     assert checked[3].check_note == "quote not found at cited line"
 
 
+def test_verify_citations_enforces_min_quote_length_location_and_read_ranges(tmp_path):
+    (tmp_path / "calc.py").write_text(
+        "def avg(items):\n"
+        "    if not items:\n"
+        "        return 0.0\n"
+        "    total = sum(items)\n"
+        "    return total / len(items)\n"
+    )
+    repo = Repo(tmp_path)
+    checked = verify_citations([
+        CitationDraft(path="calc.py", line=1, quote="avg", why="too short"),
+        CitationDraft(path="calc.py", line=4, quote="sum(items)", why="exact line"),
+        CitationDraft(path="calc.py", line=2, quote="total = sum(items)", why="two lines off"),
+        CitationDraft(path="calc.py", line=3, quote="total = sum(items)", why="neighbor line only"),
+        CitationDraft(path="calc.py", line=4, quote="total = sum(items) return total / len(items)",
+                      why="multi-line quote crossing line 4"),
+        CitationDraft(path="../calc.py", line=1, quote="def avg(items):", why="traversal path"),
+    ], repo)
+    assert [c.verified for c in checked] == [False, True, False, False, True, False]
+    assert "quote too short" in checked[0].check_note
+    assert checked[2].check_note == "quote not found at cited line"
+    assert checked[3].check_note == "quote not found at cited line"
+    assert checked[5].check_note == "file not found in repository"
+
+    # When read_ranges are provided, citing an unread line must fail verification.
+    ranged = verify_citations([
+        CitationDraft(path="calc.py", line=4, quote="total = sum(items)", why="in range"),
+        CitationDraft(path="calc.py", line=5, quote="return total / len(items)", why="unread line"),
+    ], repo, read_ranges=[("calc.py", 1, 4)])
+    assert [c.verified for c in ranged] == [True, False]
+    assert ranged[1].check_note == "line was not read in excerpts"
+
+
 def test_opensource_graph_neutralizes_injection_and_records_run(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
     proj = tmp_path / "repo"

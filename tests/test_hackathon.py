@@ -233,3 +233,64 @@ def test_adaptive_session_api_end_to_end_and_security_guards(tmp_path, monkeypat
     assert len(view["runs"]) == 3
     assert any(e["run_id"] == rb and e["verified"] is True for e in view["evidence"])
     assert any(e["run_id"] == rs and e["verified"] is True for e in view["evidence"])
+
+
+def test_run_stage_rolls_back_when_attach_or_enqueue_fails(tmp_path, monkeypatch):
+    from test_forgemind import FakeModel
+    from forgemind.hackathon.store import SessionStore
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    monkeypatch.setattr(nodes, "RETRY_WAITS", (0, 0))
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: FakeModel()),
+    )
+    enqueued = []
+    orig_enqueue = service.enqueue
+
+    def track_enqueue(job, spec, inputs):
+        enqueued.append(job)
+        return orig_enqueue(job, spec, inputs)
+
+    monkeypatch.setattr(service, "enqueue", track_enqueue)
+    client = TestClient(create_app(service), raise_server_exceptions=False)
+    sid = client.post("/api/sessions", json={
+        "name": "Rollback Test", "project": "rbproj", "idea": "Test rollback"
+    }).json()["session"]["id"]
+
+    try:
+        # 1. Attach failure: queued run is deleted and never enqueued.
+        orig_attach = SessionStore.attach
+
+        def boom_attach(self, *args, **kwargs):
+            raise RuntimeError("simulated attach failure")
+
+        monkeypatch.setattr(SessionStore, "attach", boom_attach)
+        resp = client.post(f"/api/sessions/{sid}/run-stage", json={
+            "stage": "scrutiny",
+            "inputs": {"proposal": "A rollback proposal.", "members": 2, "hours": 6},
+        })
+        assert resp.status_code == 500
+        assert store.recent(10) == []
+        assert enqueued == []
+        assert client.get(f"/api/sessions/{sid}").json()["runs"] == []
+
+        # 2. Enqueue failure: session link is detached and queued run is deleted.
+        monkeypatch.setattr(SessionStore, "attach", orig_attach)
+
+        def boom_enqueue(job, spec, inputs):
+            raise RuntimeError("simulated enqueue failure")
+
+        monkeypatch.setattr(service, "enqueue", boom_enqueue)
+        resp2 = client.post(f"/api/sessions/{sid}/run-stage", json={
+            "stage": "scrutiny",
+            "inputs": {"proposal": "A second rollback proposal.", "members": 2, "hours": 6},
+        })
+        assert resp2.status_code == 500
+        assert store.recent(10) == []
+        assert client.get(f"/api/sessions/{sid}").json()["runs"] == []
+    finally:
+        service.shutdown(wait=True)

@@ -133,6 +133,12 @@ class RunStore:
                     r["payload"] = None
         return rows
 
+    def delete_queued(self, job: str) -> bool:
+        """Delete a run that has not started yet (e.g., when session attachment fails)."""
+        with closing(self._connect()) as db, db:
+            cur = db.execute("DELETE FROM runs WHERE id=? AND status='queued'", (job,))
+            return cur.rowcount > 0
+
     def close_orphans(self) -> None:
         """API runs cut off by a restart can never finish."""
         for row in self._read("SELECT id FROM runs WHERE source='api' "
@@ -153,12 +159,25 @@ class RunService:
         job = self.store.create(workflow, inputs.model_dump(), source)
         return job, self._run(job, spec, inputs)
 
-    def submit(self, workflow: str, raw: dict) -> str:
+    def prepare(self, workflow: str, raw: dict):
+        """Validate inputs and create a queued run record without starting execution."""
         spec = get(workflow)
         inputs = spec.inputs.model_validate(raw)
         job = self.store.create(workflow, inputs.model_dump(), "api")
+        return job, spec, inputs
+
+    def enqueue(self, job: str, spec, inputs) -> None:
+        """Schedule a previously prepared queued run on the worker pool."""
         self.pool.submit(self._background, job, spec, inputs)
+
+    def submit(self, workflow: str, raw: dict) -> str:
+        job, spec, inputs = self.prepare(workflow, raw)
+        self.enqueue(job, spec, inputs)
         return job
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Stop accepting new runs and optionally wait for in-flight workers."""
+        self.pool.shutdown(wait=wait)
 
     def _background(self, job, spec, inputs) -> None:
         try:
@@ -170,6 +189,8 @@ class RunService:
         ctx = self.context_factory()
         ctx.run_id = job
         ctx.emit = lambda stage: self.store.event(job, stage)
+        if ctx.db_path is None:
+            ctx.db_path = self.store.path
         self.store.start(job)
         try:
             outcome = spec.run(inputs, ctx)
