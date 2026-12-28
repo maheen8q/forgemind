@@ -40,6 +40,8 @@ class CaseResult:
     summary: str
     checks: list[str] = field(default_factory=list)
     error: str | None = None
+    models_used: dict[str, int] = field(default_factory=dict)
+    failover_events: int = 0
 
 
 def _read_proposal_text(path: Path) -> str:
@@ -70,6 +72,33 @@ def discover_cases(cases_dir: Path = CASES_DIR, only: str | None = None) -> list
                 found.append((entry.name, p))
                 break
     return found
+
+
+def _models_breakdown(record: dict | None) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not isinstance(record, dict):
+        return counts
+    calls = record.get("model_calls")
+    if isinstance(calls, list):
+        for item in calls:
+            if isinstance(item, dict) and item.get("model"):
+                m = str(item["model"])
+                counts[m] = counts.get(m, 0) + 1
+    return counts
+
+
+def _is_quota_error(error: str | None) -> bool:
+    if not error:
+        return False
+    low = error.lower()
+    return any(tok in low for tok in ("quotaexhausted", "perday", "daily quota", "all models unavailable"))
+
+
+def _count_failovers(store: RunStore, run_id: str) -> int:
+    return sum(
+        1 for ev in store.events(run_id)
+        if str(ev.get("stage", "")).startswith(("daily limit reached:", "model unavailable:"))
+    )
 
 
 def _count_model_calls(record: dict | None) -> int:
@@ -142,6 +171,8 @@ def run_scrutiny_case(
             seconds=round(time.perf_counter() - started, 3),
             summary=outcome.summary,
             checks=checks,
+            models_used=_models_breakdown(record),
+            failover_events=_count_failovers(service.store, job),
         )
     except Exception as exc:  # noqa: BLE001 - record failures per case
         return CaseResult(
@@ -251,16 +282,43 @@ def _offline_fake_model(_name: str):
 
     return _Fake()
 
+
+def run_stress_cases(
+    service: RunService,
+    targets: list[tuple[str, str]],
+    *,
+    mode: str = "panel",
+    repeats: int = 1,
+    delay_seconds: float = 0.0,
+    stop_on_quota: bool = True,
+) -> list[CaseResult]:
+    """Run cases sequentially for quota stress testing; stops early when quota is exhausted."""
+    results: list[CaseResult] = []
+    step = 0
+    for r_idx in range(max(1, repeats)):
+        for name, text in targets:
+            if step > 0 and delay_seconds > 0:
+                time.sleep(delay_seconds)
+            label = name if repeats == 1 else f"{name}#r{r_idx + 1}"
+            res = run_scrutiny_case(service, label, text, mode=mode)
+            results.append(res)
+            step += 1
+            if stop_on_quota and not res.passed and _is_quota_error(res.error):
+                return results
+    return results
+
+
 def format_table(results: list[CaseResult]) -> str:
     lines = [
-        "| Case | Workflow | Status | Pass | Calls | Seconds | Summary / Error |",
-        "| --- | --- | --- | --- | ---: | ---: | --- |",
+        "| Case | Workflow | Status | Pass | Calls | Failovers | Seconds | Models | Summary / Error |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     for r in results:
         note = r.error or r.summary or "-"
+        models = ", ".join(f"{k}:{v}" for k, v in sorted(r.models_used.items())) or "-"
         lines.append(
             f"| {r.case} | {r.workflow} | {r.status} | {'PASS' if r.passed else 'FAIL'} "
-            f"| {r.model_calls} | {r.seconds:.2f} | {note} |"
+            f"| {r.model_calls} | {r.failover_events} | {r.seconds:.2f} | {models} | {note} |"
         )
     passed = sum(1 for r in results if r.passed)
     lines.append("")
@@ -289,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", default="panel", choices=("baseline", "panel", "critic"))
     parser.add_argument("--delay-seconds", type=float, default=4.0, help="Pause between live cases")
     parser.add_argument("--no-write", action="store_true", help="Skip saving JSON report under runs/evals/")
+    parser.add_argument("--repeats", type=int, default=1, help="Repeat each case N times for quota stress checks")
+    parser.add_argument("--stop-on-quota", action="store_true", help="Stop immediately when all models hit daily quota")
     args = parser.parse_args(argv)
 
     if args.offline:
@@ -311,11 +371,15 @@ def main(argv: list[str] | None = None) -> int:
             db = Path(tmp) / "eval-live.db"
             service = RunService(RunStore(db), Context)
             results = []
-            for idx, (name, path) in enumerate(cases):
-                if idx > 0 and args.delay_seconds > 0:
-                    time.sleep(args.delay_seconds)
-                text = _read_proposal_text(path)
-                results.append(run_scrutiny_case(service, name, text, mode=args.mode))
+            stop_quota = args.stop_on_quota or args.repeats > 1
+            results = run_stress_cases(
+                service,
+                [(name, _read_proposal_text(path)) for name, path in cases],
+                mode=args.mode,
+                repeats=max(1, args.repeats),
+                delay_seconds=args.delay_seconds,
+                stop_on_quota=stop_quota,
+            )
 
     print(format_table(results))
     if not args.no_write:

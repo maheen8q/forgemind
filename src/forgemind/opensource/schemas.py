@@ -1,5 +1,7 @@
 """Typed contracts for open-source contribution planning. Strictly read-only."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -32,6 +34,7 @@ class CitationDraft(BaseModel):
 class Citation(CitationDraft):
     verified: bool = False  # set by code only
     check_note: str = ""
+    line_kind: Literal["code", "comment", "docstring", "other"] = "other"  # set by code only
 
 
 class PlanOutputDraft(BaseModel):

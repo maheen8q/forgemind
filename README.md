@@ -4,7 +4,7 @@ A personal multi-agent **engineering intelligence and execution companion** that
 
 Hackathon orchestration is the flagship loop, and every underlying workflow (`scrutiny`, `research`, `repository`, `rulebook`, `plan`, `fix`, `mentor`, `opensource`) also runs independently through both the CLI and the local web workspace.
 
-**Last updated:** 28 Dec 2026 · **Version:** `0.4.1` · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
+**Last updated:** 28 Dec 2026 · **Version:** `0.4.2` · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
 
 ## Status
 
@@ -46,7 +46,7 @@ The following correctness, security, and reliability fixes are verified on the c
 
 - Earlier live research runs gave only 1–2 claims from 10 paper sources; the 28 Dec live run produced 4 claims (`0 problems`) with Tavily + arXiv + OpenAlex, though claim yield should still be evaluated across diverse queries.
 - Live Docker **Desktop** has not been tested (WSL2 Docker `29.1.3` passed `build-sandbox`, `test`, and `fix`). Live `fix apply` passed on a temp copy of `evals/demo_bug` (`20261228-163000-e7b4`).
-- Repository symbols are Python-only (`ast`); other languages rely on text search. A verified citation confirms the line exists verbatim (for example, `psf/requests#6860` cited a docstring/comment line rather than executable code), not that the explanation is complete.
+- Repository symbols are Python-only (`ast`); other languages rely on text search. A verified citation confirms the line exists verbatim (now classified as `code`, `docstring`, `comment`, or `other` with executable code lines sorted first), not that the explanation is complete.
 - Memory ranking uses keyword matching and applies only above 12 entries; subtle cross-entry conflicts are not yet eval-tested.
 - Capacity figures are attached to the run rather than individual findings, and model-extracted inputs can still be mapped to the wrong field.
 - PDF line-break hyphens and curly quotes can cause false quote mismatches; scanned PDFs need OCR.
@@ -54,7 +54,7 @@ The following correctness, security, and reliability fixes are verified on the c
 - Quota fallback switches models automatically, so a single report can mix models (recorded in `model_calls` and the report footer). Checkpointing mid-run is not implemented yet.
 - *(Fixed in `v0.4.1`)* `runs` and `session_runs` now commit in a single atomic `BEGIN IMMEDIATE` transaction (`RunStore.create_and_attach`), and all four SQLite stores enable `WAL` + `busy_timeout=10000`.
 - Pattern-based sandbox exclusions cannot catch arbitrary custom secret filenames (e.g., `my_prod_token.txt`); Docker's `--network none` isolation remains the primary boundary.
-- No automated browser/E2E UI test suite yet.
+- Optional Playwright browser E2E suite lives in `tests/test_web_e2e.py` (skipped automatically unless `playwright` + Chromium are installed).
 
 ## Architecture
 

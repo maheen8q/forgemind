@@ -163,3 +163,71 @@ def test_opensource_graph_neutralizes_injection_and_records_run(tmp_path, monkey
     joined = "\n".join(p.read_text(encoding="utf-8") for p in oss_dir.glob("*.py"))
     for banned in ("client.post(", "client.put(", "client.patch(", "client.delete(", "git push"):
         assert banned not in joined
+
+
+def test_fetch_issue_handles_429_and_invalid_json():
+    with httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(429))) as c:
+        with pytest.raises(issues.IssueError, match="429"):
+            issues.fetch_issue("https://github.com/org/repo/issues/7", c)
+
+    with httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text="<html>not json</html>")
+    )) as c:
+        with pytest.raises(issues.IssueError, match="invalid JSON"):
+            issues.fetch_issue("https://github.com/org/repo/issues/7", c)
+
+
+def test_verify_citations_classifies_code_comment_and_docstring(tmp_path):
+    (tmp_path / "mod.py").write_text(
+        'def run(x):\n'
+        '    """Run the pipeline safely."""\n'
+        '    # normalize negative inputs\n'
+        '    return max(0, x)\n'
+    )
+    repo = Repo(tmp_path)
+    checked = verify_citations([
+        CitationDraft(path="mod.py", line=2, quote="Run the pipeline safely.", why="doc"),
+        CitationDraft(path="mod.py", line=3, quote="normalize negative inputs", why="cmt"),
+        CitationDraft(path="mod.py", line=4, quote="return max(0, x)", why="code"),
+    ], repo)
+    assert [c.verified for c in checked] == [True, True, True]
+    assert [c.line_kind for c in checked] == ["docstring", "comment", "code"]
+
+
+def test_opensource_report_prefers_code_citations_over_comments(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    (proj / "mod.py").write_text(
+        'def run(x):\n'
+        '    """Docstring line about clamping."""\n'
+        '    # Comment line about clamping\n'
+        '    return max(0, x)\n'
+    )
+
+    class FakeOSSOrder:
+        def with_structured_output(self, schema):
+            def reply(_):
+                if schema is SearchPlanDraft:
+                    return SearchPlanDraft(terms=["run"], reads=["mod.py"])
+                return PlanOutputDraft(
+                    issue_summary="clamps negative x",
+                    scope="adjust clamp",
+                    citations=[
+                        CitationDraft(path="mod.py", line=2, quote="Docstring line about clamping.", why="doc"),
+                        CitationDraft(path="mod.py", line=3, quote="Comment line about clamping", why="cmt"),
+                        CitationDraft(path="mod.py", line=4, quote="return max(0, x)", why="code"),
+                    ],
+                    steps=["Keep clamp logic."],
+                )
+            return RunnableLambda(reply)
+
+    service = RunService(
+        RunStore(tmp_path / "m.db"),
+        lambda: Context(env={"FORGEMIND_MODEL": "fake", "FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda _: FakeOSSOrder()),
+    )
+    _, outcome = service.execute("opensource", {"target": str(proj), "issue_text": "Negative input"})
+    md = outcome.markdown
+    assert md.index("mod.py:4") < md.index("mod.py:2") < md.index("mod.py:3")
+    assert "_(docstring line)_" in md and "_(comment line)_" in md

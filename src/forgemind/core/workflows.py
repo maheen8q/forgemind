@@ -548,9 +548,12 @@ def run_opensource(inputs: OpenSourceInputs, ctx: Context) -> Outcome:
         "",
     ]
     if verified:
+        rank = {"code": 0, "other": 1, "docstring": 2, "comment": 3}
+        ordered_verified = sorted(verified, key=lambda c: (rank.get(c.line_kind, 1), c.path, c.line))
         lines.append("## Verified citations")
-        for c in verified:
-            lines.append(f"- **{c.path}:{c.line}** — {c.why}")
+        for c in ordered_verified:
+            tag = "" if c.line_kind in ("code", "other") else f" _({c.line_kind} line)_"
+            lines.append(f"- **{c.path}:{c.line}**{tag} — {c.why}")
             lines.append(f"  - `{' '.join(c.quote.split()).replace('`', chr(39))}`")
         lines.append("")
     if unverified:

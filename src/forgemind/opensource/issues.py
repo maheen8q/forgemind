@@ -51,14 +51,19 @@ def fetch_issue(url: str, client: httpx.Client, token: str | None = None) -> Iss
         resp = client.get(api, headers=_headers(token))
     except httpx.HTTPError as exc:
         raise IssueError(f"api.github.com: {type(exc).__name__}") from None
-    if resp.status_code == 403:
-        raise IssueError("GitHub rate limit or access denied (HTTP 403); "
+    if resp.status_code in (403, 429):
+        raise IssueError(f"GitHub rate limit or access denied (HTTP {resp.status_code}); "
                          "paste the issue text or set GITHUB_TOKEN")
     if resp.status_code == 404:
         raise IssueError(f"GitHub issue not found (HTTP 404): {owner}/{repo}#{number}")
     if resp.status_code != 200:
         raise IssueError(f"api.github.com: HTTP {resp.status_code}")
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise IssueError("api.github.com returned invalid JSON") from None
+    if not isinstance(data, dict):
+        raise IssueError("api.github.com returned an unexpected response")
     if "pull_request" in data:
         raise IssueError("that URL points to a pull request, not an issue")
     comments: list[str] = []

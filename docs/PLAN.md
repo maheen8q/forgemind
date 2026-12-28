@@ -151,3 +151,10 @@ open-source workflow ships as a first version.
 - Backup model failover now triggers after retries on `None`/unparsable output and transient `TimeoutError` / `ConnectionError` / `httpx.TransportError`, and reports `All models unavailable:` instead of misleadingly blaming `PerDay` quota.
 - `RunService._run` records real elapsed `duration_ms` on every emitted stage event.
 - Recorded live `fix apply` (`20261228-163000-e7b4`) in `README.md`.
+
+### `v0.4.2` — Quota-storm hardening, executable-code citations, and browser E2E
+
+- `opensource`: deterministic AST-based `line_kind` (`code`, `comment`, `docstring`, `other`), prompt preference for executable code lines, report sorting (`code` first, non-code labeled), plus HTTP `429` and invalid-JSON safety in `issues.py`.
+- `evals/runner.py`: `--repeats`, `--stop-on-quota` early stop on exhausted quota, `models_used` breakdown, and `failover_events` counter.
+- `tests/test_hardening.py`: quota-storm failover regression tests (`PerDay` + repeated timeouts + early stop).
+- `tests/test_web_e2e.py`: optional Playwright Chromium E2E covering theme toggle, nav routes, Memory add, and live SSE Scrutiny run (skips cleanly when Playwright is absent).

@@ -1,7 +1,8 @@
 """locate_files -> plan_contribution (verified file:line citations, strictly read-only)."""
 
+import ast
 import logging
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -31,8 +32,9 @@ so you can plan the smallest accurate fix or contribution."""
 PLAN_PROMPT = f"""{UNTRUSTED}
 Write a concrete, honest contribution plan for this issue based ONLY on the code excerpts
 shown below. Cite exact repo-relative `path`, 1-based `line` number and exact `quote` copied
-from the excerpt for every file/line you claim is relevant. Never invent files, functions or
-line numbers. Mention what to test and any questions for maintainers."""
+from the excerpt for every file/line you claim is relevant. Prefer executable code lines
+over docstrings or comments whenever relevant code exists in the excerpts. Never invent files,
+functions or line numbers. Mention what to test and any questions for maintainers."""
 
 
 class OpenSourceState(TypedDict):
@@ -96,6 +98,43 @@ def _quote_matches_line(quote: str, lines: list[str], line_no: int) -> bool:
     return True
 
 
+def _python_docstring_lines(lines: list[str]) -> set[int]:
+    """Return 1-based line numbers belonging to module, class, or function docstrings."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except SyntaxError:
+        return set()
+    doc_lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (node.body and isinstance(node.body[0], ast.Expr)
+                    and isinstance(node.body[0].value, ast.Constant)
+                    and isinstance(node.body[0].value.value, str)):
+                expr = node.body[0]
+                start = expr.lineno
+                end = getattr(expr, "end_lineno", start) or start
+                doc_lines.update(range(start, end + 1))
+    return doc_lines
+
+
+def classify_line_kind(
+    path: str, lines: list[str], line_no: int,
+) -> Literal["code", "comment", "docstring", "other"]:
+    """Classify a verified line without calling a model."""
+    if not (1 <= line_no <= len(lines)):
+        return "other"
+    if not path.lower().endswith(".py"):
+        return "other"
+    stripped = lines[line_no - 1].strip()
+    if not stripped:
+        return "other"
+    if stripped.startswith("#"):
+        return "comment"
+    if line_no in _python_docstring_lines(lines):
+        return "docstring"
+    return "code"
+
+
 def verify_citations(
     drafts: list[CitationDraft],
     repo: Repo,
@@ -132,7 +171,12 @@ def verify_citations(
             verified.append(Citation(**d.model_dump(), verified=False,
                                      check_note="quote not found at cited line"))
             continue
-        verified.append(Citation(**d.model_dump(), verified=True, check_note=""))
+        verified.append(Citation(
+            **d.model_dump(),
+            verified=True,
+            check_note="",
+            line_kind=classify_line_kind(d.path, lines, d.line),
+        ))
     return verified
 
 
