@@ -158,3 +158,11 @@ open-source workflow ships as a first version.
 - `evals/runner.py`: `--repeats`, `--stop-on-quota` early stop on exhausted quota, `models_used` breakdown, and `failover_events` counter.
 - `tests/test_hardening.py`: quota-storm failover regression tests (`PerDay` + repeated timeouts + early stop).
 - `tests/test_web_e2e.py`: optional Playwright Chromium E2E covering theme toggle, nav routes, Memory add, and live SSE Scrutiny run (skips cleanly when Playwright is absent).
+
+### Live verification & `evals/runner.py` envfix (28 Dec 2026)
+
+- Full default suite on `v0.4.2`: `157 passed, 2 skipped` (`72.66s`).
+- Real-browser Playwright E2E (`tests/test_web_e2e.py`): `1 passed` in Chromium (`13.63s`, 0 page errors).
+- Fixed two bugs caught by the first live stress run: `evals/runner.py` now calls `load_dotenv()` and stops on missing-API-key errors; `nodes.ask()` fails immediately on permanent missing-API-key `ValidationError` instead of sleeping 40s in retries. `tests/test_hardening.py`: `4 passed` (`3.67s`).
+- Live paced quota stress test (`evals/runner.py --repeats 2 --delay-seconds 6 --stop-on-quota`): **`4/4 passed`** (`20/20` calls on `google_genai:gemini-3.5-flash-lite`, `0` failovers, `16`/`17` findings consistently, `10.35s–54.63s`, saved to `runs/evals/eval-20261228-171100.json`).
+

@@ -4,7 +4,7 @@ A personal multi-agent **engineering intelligence and execution companion** that
 
 Hackathon orchestration is the flagship loop, and every underlying workflow (`scrutiny`, `research`, `repository`, `rulebook`, `plan`, `fix`, `mentor`, `opensource`) also runs independently through both the CLI and the local web workspace.
 
-**Last updated:** 28 Dec 2026 · **Version:** `0.4.2` · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
+**Last updated:** 28 Dec 2026 · **Version:** `0.4.2` · **Next hard date:** 1 January 2027 · **Automated baseline:** `157 passed, 2 skipped` (`pytest -q`, 72.7s; plus `tests/test_web_e2e.py` `1 passed` in Chromium and `tests/test_hardening.py` `4 passed` after envfix) · **Live stress:** `4/4 passed` (20/20 calls, 0 failovers)
 
 ## Status
 
@@ -24,22 +24,24 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Persistent memory | 1 | SQLite with project isolation, approval gate, `timeout=10`, and atomic duplicate-free `add_proposed_unique()` (`BEGIN IMMEDIATE`). One live run (27 Dec) applied and cited a saved decision |
 | Mentor mode | 1 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answers/rubrics; zero web search; XML tag neutralization. **Live verified (28 Dec):** `ask` (191 tok, 16s, no leaked answer) → `answer` (`strong`, 453 tok, 6s) |
 | Rulebook or brief check | 1 | Extracts rules, deadlines, and judging points; checks an idea; code verifies quotes and flags missed rule sentences. **Live verified (28 Dec):** `sample.md` → `Rules: 2/3 quotes found \| to read yourself: 0` (`20261228-161555-4f2f`) |
-| Open-source workflow | 1 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` parser and GET fetcher, safe relative-path check, minimum 6-char quote length, tight line-span & excerpt `read_ranges` citation checks, prompt-injection neutralization, zero write-back calls. **Live verified (28 Dec):** `psf/requests#6860` @ `411597aec6`, verified `src/requests/adapters.py:169` (23,041 tok, 9s) |
-| Hackathon session orchestration | 2 | SQLite sessions linking `rulebook`, `research`, `scrutiny`, `repository`, `plan`, and `fix` runs with failure-safe `prepare -> attach -> enqueue` rollback (zero orphaned background runs) |
+| Open-source workflow | 1 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` parser and GET fetcher (HTTP `429` & bad-JSON safe), safe relative-path check, min 6-char quote length, tight line-span & excerpt `read_ranges` checks, AST `line_kind` classification (`code` first, `docstring`/`comment` labeled), prompt-injection neutralization, zero write-back calls. **Live verified (28 Dec):** `psf/requests#6860` @ `411597aec6`, verified `src/requests/adapters.py:169` (23,041 tok, 9s) |
+| Hackathon session orchestration | 1 | SQLite sessions linking `rulebook`, `research`, `scrutiny`, `repository`, `plan`, and `fix` runs with single atomic `BEGIN IMMEDIATE` `create_and_attach` transaction (`runs` + `session_runs`) and rollback on enqueue failure |
 | Run service and API | 1 | 8 registered workflows with `read_only`/`requires_approval` flags, injected single-DB path (`service.store.path`), typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), temp-file-free `/api/memory/propose`, allow-listed Fix Approval API (single-use code printed server-side only + `diff_hash`). Local only; one live scrutiny run succeeded (27 Dec) |
-| Web interface | 2 | Redesigned light/dark React + Vite + TypeScript workspace (`web/src/`, `Geist` / `Geist Mono`, dark rail, split Hackathon session view, Recent Runs table) covering New Run, Run View, Hackathon Session, Tasks, Fix Approval, Mentor, Open Source, and Memory. No automated browser UI tests yet |
-| Evaluation | 2 | Paced sequential `evals/runner.py` (configurable delay, JSON reports under `runs/evals/`, never reads `expected.md`) plus offline end-to-end `tests/test_integration.py` |
-| Observability | 2 | Typed step/tool/error events (`kind`, `duration_ms`, `payload`, `is_error`), per-step `model_calls`, run history, token counts, and durations |
+| Web interface | 1 | Redesigned light/dark React + Vite + TypeScript workspace (`web/src/`, `Geist` / `Geist Mono`, dark rail, split Hackathon session view, Recent Runs table) covering New Run, Run View, Hackathon Session, Tasks, Fix Approval, Mentor, Open Source, and Memory. **Playwright E2E verified (28 Dec):** `tests/test_web_e2e.py` `1 passed` in Chromium (13.6s, 0 page errors) |
+| Evaluation | 1 | Paced sequential `evals/runner.py` (loads `.env`, `--repeats`, `--stop-on-quota`, `models_used`, `failover_events`, JSON reports under `runs/evals/`, never reads `expected.md`) plus `tests/test_integration.py` & `tests/test_hardening.py`. **Live stress verified (28 Dec):** `4/4 passed`, 20/20 calls on `gemini-3.5-flash-lite`, 0 failovers (`eval-20261228-171100.json`) |
+| Observability | 1 | Typed step/tool/error events (`kind`, real elapsed `duration_ms`, `payload`, `is_error`), per-step `model_calls`, run history, token counts, and SSE missing-row/no-buffer guards |
 
 ## P0 stabilization guarantees
 
-The following correctness, security, and reliability fixes are verified on the current branch (`146 passed, 1 skipped` in `pytest -q`; `2/2` offline evals):
+The following correctness, security, and reliability fixes are verified on `main` (`v0.4.2` + envfix):
 
 - **Open Source citation checks:** rejects traversal/absolute paths, quotes shorter than 6 characters (`logic.MIN_QUOTE_CHARS`), quotes not anchored on the cited line (multi-line allowed only when crossing the cited line within `±1`), and lines not present in the excerpts passed to the model.
 - **Docker sandbox exclusions:** `copy_project()` skips sensitive directories case-insensitively (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, `.config`, `.docker`, `.gcloud`, `.secrets`, `secrets`, plus heavy/VCS dirs) and excludes additional credential files (`credentials*.json`, `service-account*.json`, `client_secret*.json`, `kubeconfig`, `secrets.{yaml,yml,json,toml,ini,conf,txt,env}`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `id_dsa`, `id_ecdsa`, `*.p8`, `*.jks`, `*.keystore`, `*.kdbx`, `authorized_keys`, `known_hosts`, `.env*`, `*.db`/`*.sqlite*`, keys/certs).
 - **Consistent database path:** `RunService` injects `self.store.path` into `Context.db_path`, and `recall()`, `run_plan()`, `run_mentor()`, `/api/memory`, and `/api/tasks` all use the injected database path instead of silently falling back to `memory.default_path()`.
 - **Race-free memory proposals:** `POST /api/memory/propose` parses `row["record"]` in memory via `propose_record()` (eliminating the shared `.forgemind/propose.json` temp file) and inserts deduplicated proposals inside a SQLite `BEGIN IMMEDIATE` transaction with `timeout=10`.
-- **Failure-safe session submission:** `POST /api/sessions/{session_id}/run-stage` validates and creates a queued row (`prepare`), attaches it to the session (`attach`), and only then schedules background execution (`enqueue`), rolling back on any failure so orphaned background runs cannot be created.
+- **Atomic session submission (`v0.4.1`):** `POST /api/sessions/{session_id}/run-stage` validates inputs and inserts into both `runs` and `session_runs` inside one `BEGIN IMMEDIATE` transaction (`RunStore.create_and_attach` + `RunService.prepare_for_session`), rolling back on enqueue failure so orphaned queued runs cannot be created.
+- **SQLite concurrency (`v0.4.1`):** shared `src/forgemind/core/db.py` enables `WAL`, `synchronous=NORMAL`, and `busy_timeout=10000` across `RunStore`, `SessionStore`, `MemoryStore`, and `TaskStore` (preventing `database is locked` under concurrent SSE/API/CLI access).
+- **Failover & config hardening (`v0.4.1`–`v0.4.2` + envfix):** empty/`None` output and transient `TimeoutError`/`ConnectionError`/`httpx.TransportError` fail over after retries; all-models-down reports `All models unavailable:` accurately; missing-API-key `ValidationError` fails immediately without wasting 40s in retries; `evals/runner.py` loads `.env` and stops on quota/key errors.
 - **Clean test isolation:** `tests/test_execution.py`'s `local_runner()` passes `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` and `timeout=60` (matching the isolated Docker sandbox without weakening pytest execution), and `RunService` worker pools shut down cleanly with `wait=True`.
 
 ## Known weaknesses
@@ -122,6 +124,14 @@ notepad .env
 
 Tests require no API keys.
 
+## How the pieces fit (there is only one ForgeMind)
+
+- **PowerShell** runs the ForgeMind engine (and optional CLI commands).
+- **The browser (`http://127.0.0.1:8000`)** is just a screen connected to that same engine and `forgemind.db`.
+- **Docker** is **not** another copy of ForgeMind—it is an offline, locked-down safety box borrowed briefly only when running `test` or `fix` on Python code.
+
+Day to day, just run `.\.venv\Scripts\python.exe -m forgemind.api` and open `http://127.0.0.1:8000`.
+
 ## Run
 
 ```powershell
@@ -157,13 +167,18 @@ Tests require no API keys.
 .\.venv\Scripts\python.exe -m forgemind.hackathon --help
 
 # Mentor (two-stage: question first, feedback after your answer)
-.\.venv\Scripts\python.exe -m forgemind.mentor "Docker sandbox isolation"
+.\.venv\Scripts\python.exe -m forgemind.mentor ask "Docker sandbox isolation"
+# then: .\.venv\Scripts\python.exe -m forgemind.mentor answer <run_id> "your answer"
 
 # Open-source issue plan (strictly read-only)
 .\.venv\Scripts\python.exe -m forgemind.opensource https://github.com/owner/repo/issues/123
 
-# Evaluation runner (never reads expected.md)
+# Evaluation & live quota stress runner (loads .env; never reads expected.md)
 .\.venv\Scripts\python.exe evals\runner.py --offline --no-write
+.\.venv\Scripts\python.exe evals\runner.py --repeats 2 --delay-seconds 6 --stop-on-quota
+
+# Optional real-browser Chromium E2E test (requires playwright + chromium)
+.\.venv\Scripts\python.exe -m pytest -q tests\test_web_e2e.py
 ```
 
 | Workflow / mode | Typical model calls (before retries) |
@@ -173,6 +188,9 @@ Tests require no API keys.
 | `repository` | 3 to 6 |
 | `scrutiny` (`baseline` / `panel` / `critic`) | 1 / 5 / 6–14 |
 | `opensource` | 2 |
+| `plan` | 2 (`design` + `tasks`) |
+| `fix` | 1 to 2 |
+| `mentor` | 1 per stage (`ask` / `answer`) |
 
 Memory lives in `forgemind.db` (private, ignored by Git). Run records in `runs/` include inputs and retrieved text—treat them as private.
 
@@ -211,4 +229,4 @@ Start with `core/workflows.py` (registry) → `core/context.py` (inputs & DB pat
 
 ## Roadmap
 
-Daily milestones and risks are tracked in [docs/PLAN.md](docs/PLAN.md). Release `v0.4.0` completes T1–T11, P0 stabilization (`#2`), the UI redesign (`#1`), and the 28 Dec live smoke pass. Next up: P1 quality and orchestration improvements (cross-table SQLite transaction for `runs` + `session_runs`, checkpointing/resume, subtle memory conflict evals, executable-code citation preference, and automated browser UI tests).
+Daily milestones and risks are tracked in [docs/PLAN.md](docs/PLAN.md). **`v0.4.2` + envfix** completes T1–T11, P0 stabilization (`#2`), the UI redesign (`#1`), `v0.4.1` SQLite WAL/atomic-session/SSE/failover hardening, `v0.4.2` AST code-first citations/quota-stress/Playwright E2E, the full 28 Dec live smoke pass (including live `fix apply`), and the 4/4 live quota stress test. Deferred beyond 1 January 2027: node-level LangGraph checkpointing/resume, non-Python Docker sandboxes, live Docker **Desktop** verification (WSL2 Docker `29.1.3` verified), subtle memory-conflict evals, mentor web search, and an optional MCP wrapper.
