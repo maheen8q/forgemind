@@ -6,11 +6,11 @@ import {
   BrandMark,
   IconBolt,
   IconChevronRight,
+  IconClock,
   IconCode,
   IconMemory,
   IconMentor,
   IconMoon,
-  IconNewRun,
   IconPlus,
   IconShield,
   IconTasks,
@@ -20,6 +20,7 @@ import { Memory } from "./Memory";
 import { Mentor } from "./Mentor";
 import { NewRun } from "./NewRun";
 import { OpenSource } from "./OpenSource";
+import { RecentRuns } from "./RecentRuns";
 import { RunView } from "./RunView";
 import { Session } from "./Session";
 import { Tasks } from "./Tasks";
@@ -30,6 +31,7 @@ const route = () => window.location.hash.slice(1) || "/session";
 const TITLES: Record<string, string> = {
   "/new": "New run",
   "/session": "Hackathon session",
+  "/runs": "Recent runs",
   "/tasks": "Tasks",
   "/approve": "Fix approval",
   "/mentor": "Mentor",
@@ -37,9 +39,13 @@ const TITLES: Record<string, string> = {
   "/memory": "Memory",
 };
 
-const WORKSPACE_NAV = [
-  { href: "/new", label: "New run", Icon: IconNewRun },
+const START_NAV = [
+  { href: "/new", label: "New run", Icon: IconPlus },
   { href: "/session", label: "Hackathon session", Icon: IconBolt },
+  { href: "/runs", label: "Recent runs", Icon: IconClock },
+];
+
+const EXECUTION_NAV = [
   { href: "/tasks", label: "Tasks", Icon: IconTasks },
   { href: "/approve", label: "Fix approval", Icon: IconShield },
 ];
@@ -49,6 +55,36 @@ const TOOLS_NAV = [
   { href: "/opensource", label: "Open source", Icon: IconCode },
   { href: "/memory", label: "Memory", Icon: IconMemory },
 ];
+
+function NavGroup({
+  title,
+  items,
+  path,
+}: {
+  title: string;
+  items: typeof START_NAV;
+  path: string;
+}) {
+  return (
+    <div className="nav-group">
+      <div className="nav-section">{title}</div>
+      {items.map(({ href, label, Icon }) => {
+        const active = path === href;
+        return (
+          <a key={href} href={`#${href}`} className={`nav-link ${active ? "on" : ""}`}>
+            <Icon />
+            <span>{label}</span>
+            {active && (
+              <span className="nav-active-chev" aria-hidden="true">
+                <IconChevronRight />
+              </span>
+            )}
+          </a>
+        );
+      })}
+    </div>
+  );
+}
 
 function App() {
   const [path, setPath] = useState(route);
@@ -80,7 +116,12 @@ function App() {
     window.location.hash = `/run/${id}`;
   };
   const currentTitle = runId ? `Run ${runId}` : (TITLES[path] ?? "ForgeMind");
-  const isTools = path === "/mentor" || path === "/opensource" || path === "/memory";
+  const sectionLabel =
+    path === "/mentor" || path === "/opensource" || path === "/memory"
+      ? "Tools"
+      : path === "/tasks" || path === "/approve"
+        ? "Execution"
+        : "Workspace";
 
   return (
     <div className="shell">
@@ -93,33 +134,9 @@ function App() {
           </span>
         </a>
 
-        <div className="nav-group">
-          <div className="nav-section">Workspace</div>
-          {WORKSPACE_NAV.map(({ href, label, Icon }) => {
-            const active = path === href;
-            return (
-              <a key={href} href={`#${href}`} className={`nav-link ${active ? "on" : ""}`}>
-                <Icon />
-                <span>{label}</span>
-                {active && <span className="nav-active-dot" aria-hidden="true" />}
-              </a>
-            );
-          })}
-        </div>
-
-        <div className="nav-group">
-          <div className="nav-section">Tools</div>
-          {TOOLS_NAV.map(({ href, label, Icon }) => {
-            const active = path === href;
-            return (
-              <a key={href} href={`#${href}`} className={`nav-link ${active ? "on" : ""}`}>
-                <Icon />
-                <span>{label}</span>
-                {active && <span className="nav-active-dot" aria-hidden="true" />}
-              </a>
-            );
-          })}
-        </div>
+        <NavGroup title="Start" items={START_NAV} path={path} />
+        <NavGroup title="Execution" items={EXECUTION_NAV} path={path} />
+        <NavGroup title="Tools" items={TOOLS_NAV} path={path} />
 
         <div className="sidebar-footer">
           <button
@@ -148,7 +165,7 @@ function App() {
         <header className="topbar">
           <div className="breadcrumbs">
             <IconWorkspace />
-            <span>{isTools ? "Tools" : "Workspace"}</span>
+            <span>{sectionLabel}</span>
             <span className="crumb-sep"><IconChevronRight /></span>
             <span className="crumb-current">{currentTitle}</span>
           </div>
@@ -161,6 +178,15 @@ function App() {
         <main className="content">
           {runId ? <RunView id={runId} />
             : path === "/new" ? <NewRun onStarted={openRun} runs={runs} />
+            : path === "/runs" ? (
+              <div>
+                <header className="page-head">
+                  <p className="page-kicker">History</p>
+                  <h1 className="page-title">Recent runs</h1>
+                </header>
+                <RecentRuns runs={runs} onOpenRun={openRun} limit={50} />
+              </div>
+            )
             : path === "/tasks" ? <Tasks />
             : path === "/approve" ? <Approve />
             : path === "/mentor" ? <Mentor />

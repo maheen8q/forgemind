@@ -99,6 +99,26 @@ export const IconScrutiny = () => (
   <Svg size={14}><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" /><circle cx="12" cy="12" r="2.5" /></Svg>
 );
 
+export const IconEye = () => (
+  <Svg size={16}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" /><circle cx="12" cy="12" r="3" /></Svg>
+);
+
+export const IconSearch = () => (
+  <Svg size={16}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></Svg>
+);
+
+export const IconClock = () => (
+  <Svg size={16}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Svg>
+);
+
+export const IconList = () => (
+  <Svg size={16}><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" /></Svg>
+);
+
+export const IconFileText = () => (
+  <Svg size={16}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h6" /></Svg>
+);
+
 export function WorkflowIcon({ workflow }: { workflow: string }) {
   if (workflow === "rulebook") return <IconBook />;
   if (workflow === "plan") return <IconPlan />;
