@@ -17,6 +17,10 @@ class Session(BaseModel):
     name: str
     project: str
     idea: str = ""
+    members: int | None = None
+    hours: float | None = None
+    deadline: str = ""
+    repo_url: str = ""
     created_at: str
 
 
@@ -42,6 +46,14 @@ class Suggestion(BaseModel):
     based_on_run_ids: list[str] = Field(default_factory=list)
 
 
+class ScrutinyBlocker(BaseModel):
+    run_id: str
+    title: str
+    severity: str
+    claim: str = ""
+    action: str = ""
+
+
 class SessionView(BaseModel):
     session: Session
     runs: list[AttachedRun] = Field(default_factory=list)
@@ -49,3 +61,4 @@ class SessionView(BaseModel):
     stale_runs: list[AttachedRun] = Field(default_factory=list)
     suggestions: list[Suggestion] = Field(default_factory=list)
     evidence: list[EvidenceItem] = Field(default_factory=list)
+    scrutiny_blockers: list[ScrutinyBlocker] = Field(default_factory=list)

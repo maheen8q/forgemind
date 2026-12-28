@@ -17,7 +17,17 @@ from ..execution.graph import build_fix_graph
 from ..execution.graph import initial_state as fix_state
 from ..execution.plan_graph import build_plan_graph
 from ..execution.plan_graph import initial_state as plan_state
-from ..execution.tasks import TaskStore
+from ..execution.plan_render import render_plan_markdown
+from ..execution.plan_validator import diff_plan_versions
+from ..execution.planning_context import normalize_planning_context
+from ..execution.planning_schemas import (
+    PLAN_PROMPT_VERSION,
+    PLAN_SCHEMA_VERSION,
+    PlanningContext,
+    ScopeItem,
+    TeamMember,
+)
+from ..execution.tasks import TaskStore, order as order_tasks
 from ..graph import build_graph, initial_state
 from ..mentor.graph import build_mentor_graph
 from ..mentor.graph import initial_state as mentor_state
@@ -250,77 +260,217 @@ class PlanInputs(Inputs):
     replan: bool = Field(
         default=False, description="Replace unfinished tasks while preserving done tasks"
     )
+    constraints: str = Field(
+        default="", max_length=50_000,
+        description="Binding upstream rulebook/scrutiny constraints separated from goal",
+    )
+    required_constraints: list[str] = Field(
+        default_factory=list,
+        description="Mandatory rule breaks and scrutiny blockers to track in validation",
+    )
+    upstream_run_ids: list[str] = Field(
+        default_factory=list,
+        description="Run IDs that supplied the constraints block",
+    )
+    planning_context: dict | None = Field(
+        default=None,
+        description="Serialized PlanningContext from a session or caller",
+    )
+    team_members: list[TeamMember] = Field(default_factory=list)
+    elapsed_hours: float | None = Field(default=None, gt=0)
+    reserve_hours: float | None = Field(default=None, ge=0)
+    deadline: str = Field(default="", max_length=120)
+    scope_items: list[ScopeItem] = Field(default_factory=list)
+    existing_decisions: list[str] = Field(default_factory=list)
+    strict_validation: bool = Field(default=False)
+    max_revisions: int = Field(default=0, ge=0, le=5)
+    previous_plan_id: str | None = Field(default=None)
+
+
+def _load_previous_plan_record(db_path: Path, project: str, previous_id: str | None) -> dict | None:
+    try:
+        from .runs import RunStore
+        rs = RunStore(db_path)
+        row = rs.get(previous_id) if previous_id else None
+        if row is None:
+            for item in rs.list(limit=30):
+                if item.get("workflow") == "plan" and item.get("project") == project.casefold() and item.get("status") == "succeeded":
+                    row = rs.get(item["id"])
+                    break
+        if row and row.get("record"):
+            raw = row["record"]
+            return json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return None
+    return None
 
 
 @register("plan", "Design and plan tasks", PlanInputs)
 def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
     notes = ctx.recall(inputs.goal, inputs.project)
-    store = TaskStore(ctx.resolved_db_path())
+    db_path = ctx.resolved_db_path()
+    store = TaskStore(db_path)
     existing_done = (
         [t.title for t in store.tasks(inputs.project) if t.status == "done"]
         if inputs.replan else []
     )
+    enhanced = (
+        inputs.planning_context is not None
+        or inputs.strict_validation
+        or inputs.max_revisions > 0
+        or inputs.elapsed_hours is not None
+        or inputs.reserve_hours is not None
+        or bool(inputs.team_members)
+        or bool(inputs.scope_items)
+    )
+    pctx: PlanningContext | None = None
+    if inputs.planning_context is not None:
+        pctx = PlanningContext.model_validate(inputs.planning_context)
+        if inputs.team_members and not pctx.team_members:
+            pctx = pctx.model_copy(update={
+                "team_members": inputs.team_members,
+                "team_info_known": True,
+                "total_person_hours": round(sum(m.available_hours for m in inputs.team_members), 2),
+            })
+        if inputs.elapsed_hours is not None:
+            pctx = pctx.model_copy(update={"elapsed_hours": inputs.elapsed_hours})
+        if inputs.reserve_hours is not None:
+            pctx = pctx.model_copy(update={"reserve_hours": inputs.reserve_hours})
+        if inputs.scope_items:
+            pctx = pctx.model_copy(update={"scope_items": inputs.scope_items})
+    elif enhanced:
+        pctx = normalize_planning_context(
+            project=inputs.project,
+            goal=inputs.goal,
+            team_members=inputs.team_members or None,
+            elapsed_hours=inputs.elapsed_hours,
+            reserve_hours=inputs.reserve_hours,
+            deadline=inputs.deadline,
+            scope_items=inputs.scope_items or None,
+            existing_decisions=inputs.existing_decisions or None,
+            raw_constraints_text=inputs.constraints,
+            expected_stages=(),
+        )
+
+    prev_record = (
+        _load_previous_plan_record(db_path, inputs.project, inputs.previous_plan_id)
+        if (inputs.replan or inputs.previous_plan_id) else None
+    )
+
     start = time.time()
     state = ctx.drive(
         build_plan_graph(ctx.model()),
-        plan_state(inputs.goal, notes, inputs.capacity_hours, existing_done),
+        plan_state(
+            inputs.goal,
+            notes,
+            inputs.capacity_hours,
+            existing_done,
+            constraints=inputs.constraints,
+            required_constraints=inputs.required_constraints,
+            planning_context=pctx,
+            elapsed_hours=inputs.elapsed_hours,
+            reserve_hours=inputs.reserve_hours,
+            strict_validation=inputs.strict_validation,
+            max_revisions=inputs.max_revisions,
+        ),
     )
     ordered = state["ordered_tasks"]
-    if inputs.replan:
-        kept_done_ids, active_ids = store.replan(inputs.project, ordered)
-    else:
-        kept_done_ids, active_ids = [], store.add_plan(inputs.project, ordered)
-    all_tasks = store.tasks(inputs.project)
+    persisted = True
+    kept_done_ids: list[int] = []
+    active_ids: list[int] = []
+    if enhanced:
+        try:
+            order_tasks(ordered)
+        except ValueError:
+            persisted = False
+    if persisted:
+        if inputs.replan:
+            kept_done_ids, active_ids = store.replan(inputs.project, ordered)
+        else:
+            kept_done_ids, active_ids = [], store.add_plan(inputs.project, ordered)
+    all_tasks = store.tasks(inputs.project) if persisted else []
     created = [t for t in all_tasks if t.id in active_ids]
     run_id, tokens = ctx.run_id or new_run_id(), ctx.tokens()
     seconds = time.time() - start
     design = state["design"]
     warnings = state["warnings"]
-    lines = ["# ForgeMind plan", "", f"**Goal:** {inputs.goal}", ""]
-    if design:
-        lines += ["## Design", design.summary, ""]
-        if design.components:
-            lines.append("### Components")
-            for c in design.components:
-                deps = f" (depends on: {', '.join(c.dependencies)})" if c.dependencies else ""
-                lines.append(f"- **{c.name}**{deps}: {c.responsibility}")
-            lines.append("")
-        for heading, items in (("Interfaces", design.interfaces),
-                               ("Data", design.data),
-                               ("Risks", design.risks)):
-            if items:
-                lines += [f"### {heading}", *[f"- {item}" for item in items], ""]
-    if warnings:
-        lines += ["## Warnings", *[f"- {w}" for w in warnings], ""]
-    lines.append("## Tasks")
-    if kept_done_ids:
-        lines.append(f"_Preserved {len(kept_done_ids)} done task(s): "
-                     f"{', '.join(map(str, kept_done_ids))}._")
-    for t in created:
-        needs = f" (after {', '.join(map(str, t.depends_on))})" if t.depends_on else ""
-        hrs = f" [{t.hours:g}h]" if t.hours is not None else ""
-        lines += [f"- **{t.id}. {t.title}**{hrs}{needs}", f"  - Done when: {t.acceptance}"]
-    lines += [
-        "", "---",
-        f"run={run_id} model={ctx.answered_by()} tokens={tokens} seconds={seconds:.0f}",
-    ]
+    schedule = state.get("schedule")
+    report = state.get("validation_report")
+    metrics = state.get("metrics")
+    revisions = state.get("revision_attempts") or []
+    plan_status = state.get("plan_status") or "valid"
+    unresolved = state.get("unresolved_issues") or []
+    error_codes = state.get("error_codes") or []
+
     saved = {
-        "schema_version": 2,
+        "schema_version": PLAN_SCHEMA_VERSION,
+        "prompt_version": PLAN_PROMPT_VERSION,
         "run_id": run_id,
         "goal": inputs.goal,
         "project": inputs.project,
+        "plan_status": plan_status,
         "replan": inputs.replan,
+        "persisted": persisted,
         "capacity_hours": inputs.capacity_hours,
         "total_hours": state["total_hours"],
+        "elapsed_hours": inputs.elapsed_hours or (pctx.elapsed_hours if pctx else None),
+        "reserve_hours": inputs.reserve_hours or (pctx.reserve_hours if pctx else None),
         "warnings": warnings,
+        "constraints": inputs.constraints,
+        "required_constraints": inputs.required_constraints,
+        "upstream_run_ids": inputs.upstream_run_ids or (pctx.upstream_run_ids if pctx else []),
+        "excluded_scope": design.excluded_scope if design else [],
+        "constraints_applied": design.constraints_applied if design else [],
         "kept_done_ids": kept_done_ids,
         "design": design.model_dump() if design else None,
         "model": ctx.answered_by(),
         "tokens": tokens,
         "tasks": [t.model_dump() for t in created],
+        "draft_tasks": [t.model_dump() for t in ordered],
+        "planning_context": pctx.model_dump(mode="json") if pctx else None,
+        "schedule": schedule.model_dump(mode="json") if schedule else None,
+        "validation_report": report.model_dump(mode="json") if report else None,
+        "metrics": metrics.model_dump(mode="json") if metrics else None,
+        "initial_plan": state.get("initial_plan"),
+        "revision_attempts": [r.model_dump(mode="json") for r in revisions],
+        "unresolved_issues": unresolved,
+        "stage_metadata": [m.model_dump(mode="json") for m in (state.get("stage_metadata") or [])],
+        "error_codes": error_codes,
     }
-    summary = f"Tasks: {len(created)}" + (f" | warnings: {len(warnings)}" if warnings else "")
-    return Outcome(run_id, "plan", summary, "\n".join(lines) + "\n", saved)
+    version_diff = diff_plan_versions(prev_record, saved) if prev_record else None
+    saved["version_diff"] = version_diff.model_dump(mode="json") if version_diff else None
+
+    body = render_plan_markdown(
+        run_id=run_id,
+        goal=inputs.goal,
+        plan_status=plan_status,
+        design=design,
+        created=created,
+        draft_tasks=ordered,
+        kept_done_ids=kept_done_ids,
+        warnings=warnings,
+        ctx=pctx if enhanced else None,
+        schedule=schedule,
+        report=report,
+        metrics=metrics,
+        revisions=revisions,
+        version_diff=version_diff,
+        unresolved_issues=unresolved,
+        answered_by=ctx.answered_by(),
+        tokens=tokens,
+        seconds=seconds,
+        enhanced=enhanced,
+    )
+    if enhanced:
+        err_part = f" | errors: {report.error_count}" if report and report.error_count else ""
+        warn_part = f" | warnings: {report.warning_count}" if report and report.warning_count else ""
+        task_count = len(created) if persisted else 0
+        summary = f"Tasks: {task_count} [{plan_status}]{err_part}{warn_part}"
+        if not persisted:
+            summary += " (not persisted: dependency error)"
+    else:
+        summary = f"Tasks: {len(created)}" + (f" | warnings: {len(warnings)}" if warnings else "")
+    return Outcome(run_id, "plan", summary, body, saved)
 
 class FixInputs(Inputs):
     folder: str = Field(min_length=1, max_length=500, description="Local project folder")

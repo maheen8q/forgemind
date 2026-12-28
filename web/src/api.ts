@@ -99,7 +99,18 @@ export interface SessionInfo {
   name: string;
   project: string;
   idea: string;
+  members?: number | null;
+  hours?: number | null;
+  deadline?: string;
+  repo_url?: string;
   created_at: string;
+}
+export interface ScrutinyBlocker {
+  run_id: string;
+  title: string;
+  severity: string;
+  claim: string;
+  action: string;
 }
 
 export interface AttachedRun {
@@ -130,6 +141,7 @@ export interface SessionView {
   stale_runs: AttachedRun[];
   suggestions: Suggestion[];
   evidence: EvidenceItem[];
+  scrutiny_blockers: ScrutinyBlocker[];
 }
 
 export interface TaskItem {
@@ -193,11 +205,28 @@ export const api = {
   approve: (id: number) => request(`/memory/${id}/approve`, "POST", {}),
   forget: (id: number) => request(`/memory/${id}`, "DELETE"),
   sessions: () => request<SessionView[]>("/sessions"),
-  createSession: (body: { name: string; project: string; idea?: string }) =>
-    request<SessionView>("/sessions", "POST", body),
+  createSession: (body: {
+    name: string;
+    project: string;
+    idea?: string;
+    members?: number | null;
+    hours?: number | null;
+    deadline?: string;
+    repo_url?: string;
+  }) => request<SessionView>("/sessions", "POST", body),
+  updateSession: (
+    sid: string,
+    body: {
+      idea?: string;
+      members?: number | null;
+      hours?: number | null;
+      deadline?: string;
+      repo_url?: string;
+    },
+  ) => request<SessionView>(`/sessions/${encodeURIComponent(sid)}`, "PATCH", body),
   attachRun: (sid: string, body: { stage: string; run_id: string; input_run_ids?: string[] }) =>
     request<SessionView>(`/sessions/${encodeURIComponent(sid)}/attach`, "POST", body),
-  runStage: (sid: string, body: { stage: string; inputs: object }) =>
+  runStage: (sid: string, body: { stage: string; inputs: object; allow_in_flight?: boolean }) =>
     request<{ run_id: string; input_run_ids: string[] }>(
       `/sessions/${encodeURIComponent(sid)}/run-stage`, "POST", body,
     ),

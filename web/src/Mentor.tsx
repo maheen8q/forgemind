@@ -23,6 +23,29 @@ export function Mentor() {
   }
 
   useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("forgemind-mentor-prefill");
+      if (raw) {
+        sessionStorage.removeItem("forgemind-mentor-prefill");
+        const prefill = JSON.parse(raw) as {
+          topic?: string;
+          context?: string;
+          project?: string;
+        };
+        if (prefill && typeof prefill.topic === "string" && prefill.topic.trim()) {
+          setTopic(prefill.topic);
+          setContext(typeof prefill.context === "string" ? prefill.context : "");
+          setProject(typeof prefill.project === "string" ? prefill.project : "");
+          setActiveId("");
+          setQuestionRun(null);
+          setFeedbackRun(null);
+          setAnswer("");
+          return;
+        }
+      }
+    } catch {
+      // Ignore malformed prefill payloads and continue with normal load.
+    }
     api.runs().then((list) => {
       const latest = list.find((r) => r.workflow === "mentor" && r.status === "succeeded");
       if (latest) {

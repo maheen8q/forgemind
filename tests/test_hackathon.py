@@ -358,13 +358,16 @@ def test_plan_receives_real_blockers_rules_research_and_repo_citations(tmp_path)
         sessions.attach(s.id, stage, rid)
 
     inputs, used = graph.prepare_stage_inputs("plan", {"goal": "Build MVP"}, s.id, sessions, runs)
-    goal = inputs["goal"]
+    assert inputs["goal"] == "Build MVP"
+    constraints = inputs["constraints"]
     assert set(used) == {rb, rs, sc, rp}
-    assert "No pre-built code" in goal and "[disqualifying]" in goal
-    assert "reusing starter template" in goal
-    assert "SQLite handles 1-user writes safely" in goal and "REJECTED CLAIM" not in goal
-    assert "Needs a GPU you do not have" in goal and "Switch to CPU model" in goal
-    assert "router.py:42" in goal and "SHOULD NOT APPEAR" not in goal
+    assert set(inputs["upstream_run_ids"]) == {rb, rs, sc, rp}
+    assert "No pre-built code" in constraints and "[disqualifying]" in constraints
+    assert "reusing starter template" in constraints
+    assert "SQLite handles 1-user writes safely" in constraints and "REJECTED CLAIM" not in constraints
+    assert "Needs a GPU you do not have" in constraints and "Switch to CPU model" in constraints
+    assert "router.py:42" in constraints and "SHOULD NOT APPEAR" not in constraints
+    assert any("F1 (blocker)" in item for item in inputs["required_constraints"])
 
 
 def test_new_research_and_scrutiny_both_mark_existing_plan_stale(tmp_path):
@@ -416,3 +419,321 @@ def test_repository_stage_receives_idea_blockers_and_plan_design(tmp_path):
     assert "No offline map cache" in q
     assert "Thin FastAPI + SQLite app" in q
     assert "Component router: shortest safe path" in q
+
+
+def test_session_store_migrates_legacy_table_and_updates_profile(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    db = tmp_path / "legacy.db"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE sessions ("
+            "id TEXT PRIMARY KEY, name TEXT NOT NULL, project TEXT NOT NULL, "
+            "idea TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, name, project, idea, created_at) "
+            "VALUES ('ses-old', 'Old Hack', 'old', 'Initial idea', '2026-01-01T00:00:00+00:00')"
+        )
+    store = SessionStore(db)
+    loaded = store.get("ses-old")
+    assert loaded is not None
+    assert loaded.members is None and loaded.hours is None
+    assert loaded.deadline == "" and loaded.repo_url == ""
+
+    updated = store.update_profile(
+        "ses-old",
+        members=4,
+        hours=10.5,
+        deadline="Sun 14:00",
+        repo_url="https://github.com/acme/demo",
+    )
+    assert updated is not None
+    assert updated.members == 4 and updated.hours == 10.5
+    assert updated.deadline == "Sun 14:00"
+    assert updated.repo_url == "https://github.com/acme/demo"
+    assert updated.idea == "Initial idea"
+
+    # Explicit None clears optional numeric fields without touching other fields.
+    cleared = store.update_profile("ses-old", members=None)
+    assert cleared is not None and cleared.members is None and cleared.hours == 10.5
+
+
+def test_prepare_stage_inputs_applies_session_profile_defaults(tmp_path):
+    db = tmp_path / "m.db"
+    runs, sessions = RunStore(db), SessionStore(db)
+    s = sessions.create(
+        "Spring Hack",
+        "flood",
+        idea="Offline flood alert app",
+        members=3,
+        hours=8,
+        deadline="Sun 14:00",
+        repo_url="https://github.com/acme/flood",
+    )
+    sc_in, _ = graph.prepare_stage_inputs("scrutiny", {}, s.id, sessions, runs)
+    assert sc_in["proposal"] == "Offline flood alert app"
+    assert sc_in["members"] == 3 and sc_in["hours"] == 8
+    assert "Session deadline: Sun 14:00" in sc_in["context"]
+
+    pl_in, _ = graph.prepare_stage_inputs("plan", {}, s.id, sessions, runs)
+    assert pl_in["goal"].startswith("Offline flood alert app")
+    assert "Session deadline: Sun 14:00" in pl_in["goal"]
+    assert pl_in["capacity_hours"] == 24
+
+    # Explicit caller values win over profile defaults.
+    pl_override, _ = graph.prepare_stage_inputs(
+        "plan", {"goal": "Custom goal", "capacity_hours": 10}, s.id, sessions, runs
+    )
+    assert pl_override["goal"].startswith("Custom goal")
+    assert pl_override["capacity_hours"] == 10
+
+    rp_in, _ = graph.prepare_stage_inputs(
+        "repository", {"question": "Where is routing?"}, s.id, sessions, runs
+    )
+    assert rp_in["target"] == "https://github.com/acme/flood"
+    assert "Offline flood alert app" in rp_in["question"]
+
+
+def test_session_view_exposes_scrutiny_blockers_when_fresh(tmp_path):
+    db = tmp_path / "m.db"
+    runs, sessions = RunStore(db), SessionStore(db)
+    s = sessions.create("Spring Hack", "hack", idea="GPU-free triage")
+    sc = _make_run(runs, "scrutiny", record={
+        "findings": [
+            {"id": "F1", "severity": "minor", "title": "Polish copy", "claim": "small"},
+            {"id": "F2", "severity": "major", "title": "Thin dataset", "claim": "only 50 rows"},
+            {"id": "F3", "severity": "blocker", "title": "No offline cache",
+             "claim": "fails without wifi", "action": "add SQLite cache"},
+        ],
+        "report": {"verdict": "reduce_scope"},
+    })
+    sessions.attach(s.id, "scrutiny", sc)
+    fresh = graph.load_session_view(s.id, sessions, runs)
+    assert fresh is not None
+    assert [b.title for b in fresh.scrutiny_blockers] == ["No offline cache", "Thin dataset"]
+    assert fresh.scrutiny_blockers[0].severity == "blocker"
+    assert fresh.scrutiny_blockers[0].run_id == sc
+    assert fresh.scrutiny_blockers[0].action == "add SQLite cache"
+
+    # Once a newer rulebook makes scrutiny stale, stale blockers are cleared.
+    rb = _make_run(runs, "rulebook", record={"rules": [], "criteria": [], "deadlines": []})
+    sessions.attach(s.id, "rulebook", rb)
+    stale_view = graph.load_session_view(s.id, sessions, runs)
+    assert stale_view is not None and stale_view.scrutiny_blockers == []
+
+
+def test_patch_session_profile_validates_repo_url_and_allows_blank_repo_target(tmp_path, monkeypatch):
+    from test_forgemind import FakeModel
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    store = RunStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: FakeModel()),
+    )
+    client = TestClient(create_app(service))
+
+    # Reject non-GitHub repo_url on create.
+    bad_create = client.post("/api/sessions", json={
+        "name": "Bad", "project": "bad", "repo_url": "C:/Users/me/repo"
+    })
+    assert bad_create.status_code == 422
+
+    created = client.post("/api/sessions", json={
+        "name": "Profile Hack", "project": "prof", "idea": "Alert app"
+    })
+    assert created.status_code == 201
+    sid = created.json()["session"]["id"]
+
+    # Reject non-GitHub repo_url on PATCH.
+    assert client.patch(f"/api/sessions/{sid}", json={"repo_url": "https://evil.example/r"}).status_code == 422
+
+    # Valid PATCH persists profile fields.
+    patched = client.patch(f"/api/sessions/{sid}", json={
+        "members": 2,
+        "hours": 15,
+        "deadline": "Sat 18:00",
+        "repo_url": "https://github.com/acme/prof",
+    })
+    assert patched.status_code == 200
+    sess = patched.json()["session"]
+    assert sess["members"] == 2 and sess["hours"] == 15
+    assert sess["deadline"] == "Sat 18:00"
+    assert sess["repo_url"] == "https://github.com/acme/prof"
+
+    # Blank target on repository stage uses the saved session repo_url.
+    captured = {}
+
+    def fake_enqueue(run_id, spec, parsed):
+        captured["target"] = parsed.target
+
+    monkeypatch.setattr(service, "enqueue", fake_enqueue)
+    res = client.post(f"/api/sessions/{sid}/run-stage", json={
+        "stage": "repository", "inputs": {"question": "Where is main?"}
+    })
+    assert res.status_code == 202
+    assert captured["target"] == "https://github.com/acme/prof"
+
+
+def test_scrutiny_lines_prioritizes_blockers_and_never_drops_13th_blocker():
+    findings = [
+        {"id": f"technical-{i:02d}", "severity": "major", "title": f"Major issue {i}",
+         "claim": f"major {i}", "action": "trim"}
+        for i in range(1, 14)
+    ] + [
+        {"id": "feasibility-01", "severity": "blocker", "title": "Pre-written backend",
+         "claim": "breaks R2", "action": "start fresh"},
+        {"id": "product-02", "severity": "blocker", "title": "Paid Google Maps API",
+         "claim": "breaks R4", "action": "use OSM"},
+        {"id": "product-03", "severity": "blocker", "title": "Phone number scraping",
+         "claim": "breaks R3", "action": "anonymize"},
+    ]
+    rec = {
+        "findings": findings,
+        "checks": [{"kind": "computation", "detail": "Demand exceeds 24h window", "verified": True}],
+        "report": {"verdict": "reduce_scope", "summary": "Cut scope",
+                   "top_risks": ["feasibility-01"], "changes": ["Drop ML model"]},
+    }
+    text = "\n".join(rules._scrutiny_lines("sc-1", rec))
+    # Every blocker survives even with 13 major findings ahead of it.
+    assert "feasibility-01: Pre-written backend" in text
+    assert "product-02: Paid Google Maps API" in text
+    assert "product-03: Phone number scraping" in text
+    assert "Demand exceeds 24h window" in text
+    assert "Top risks: feasibility-01" in text
+    # Major overflow is capped and explicitly noted instead of silently dropped.
+    assert "1 additional major finding(s) omitted" in text
+
+
+def test_rulebook_lines_filters_verified_and_prioritizes_disqualifying():
+    rule_list = [
+        {"id": f"U{i}", "text": f"Unverified {i}", "disqualifying": False, "verified": False}
+        for i in range(1, 11)
+    ] + [
+        {"id": f"N{i}", "text": f"Rule {i}", "disqualifying": False, "verified": True}
+        for i in range(1, 14)
+    ] + [
+        {"id": "D1", "text": "No pre-written code", "disqualifying": True, "verified": True},
+        {"id": "D2", "text": "No paid APIs", "disqualifying": True, "verified": True},
+        {"id": "D3", "text": "No personal phone numbers", "disqualifying": True, "verified": True},
+    ]
+    rec = {"rules": rule_list, "criteria": [], "deadlines": [], "rule_checks": []}
+    text = "\n".join(rules._rulebook_lines("rb-1", rec, checks=True))
+    assert "D1 [disqualifying]: No pre-written code" in text
+    assert "D2 [disqualifying]: No paid APIs" in text
+    assert "D3 [disqualifying]: No personal phone numbers" in text
+    assert "Unverified 1" not in text
+    assert "1 additional non-disqualifying rule(s) omitted" in text
+
+
+def test_plan_graph_receives_separate_constraints_and_capacity_in_design():
+    from langchain_core.runnables import RunnableLambda
+    from forgemind.execution.plan_graph import build_plan_graph, initial_state
+    from forgemind.execution.tasks import DesignComponent, DesignDraft, PlanDraft, TaskDraft
+
+    seen = []
+
+    class CaptureModel:
+        def with_structured_output(self, schema):
+            def run(messages):
+                seen.append((schema.__name__, str(messages)))
+                if schema is DesignDraft:
+                    return DesignDraft(
+                        summary="Minimal OSM web routing app",
+                        components=[DesignComponent(name="api", responsibility="route API")],
+                        excluded_scope=["Custom flood image model", "Native mobile apps",
+                                        "Government dashboard"],
+                        constraints_applied=["R2", "R3", "R4", "feasibility-04"],
+                    )
+                return PlanDraft(tasks=[
+                    TaskDraft(key="T1", title="Init fresh repo", acceptance="repo builds", hours=4),
+                    TaskDraft(key="T2", title="Integrate OSM routing", acceptance="route returned", hours=8),
+                ])
+            return RunnableLambda(run)
+
+    graph_app = build_plan_graph(CaptureModel())
+    out = graph_app.invoke(initial_state(
+        "FloodRoute Karachi MVP",
+        capacity_hours=24,
+        constraints="- R2 [disqualifying]: No pre-written code\n- [blocker] Drop image model",
+        required_constraints=["rule R2 (breaks)", "feasibility-01 (blocker)"],
+    ))
+    design_msg = seen[0][1]
+    tasks_msg = seen[1][1]
+    assert "<constraints>" in design_msg and "No pre-written code" in design_msg
+    assert "Team capacity: 24 person-hours." in design_msg
+    assert "<constraints>" in tasks_msg and "Drop image model" in tasks_msg
+    assert out["warnings"] == []
+    assert out["design"].excluded_scope == [
+        "Custom flood image model", "Native mobile apps", "Government dashboard"
+    ]
+
+
+def test_plan_check_warns_when_open_blockers_or_breaks_are_unaddressed():
+    from forgemind.execution.tasks import DesignDraft, constraint_warnings
+
+    design = DesignDraft(summary="Built everything anyway", excluded_scope=[], constraints_applied=[])
+    warnings = constraint_warnings(design, ["rule R2 (breaks)", "technical-01 (blocker)"])
+    assert len(warnings) == 1
+    assert "2 upstream blocker/rule-break constraint(s)" in warnings[0]
+    assert "excluded_scope" in warnings[0]
+
+
+def test_concurrent_upstream_run_blocks_409_and_marks_plan_stale_when_finished_later(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from test_forgemind import FakeModel
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
+    store = RunStore(tmp_path / "m.db")
+    sessions = SessionStore(tmp_path / "m.db")
+    service = RunService(
+        store,
+        lambda: Context(env={"FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: FakeModel()),
+    )
+    client = TestClient(create_app(service))
+    sid = client.post("/api/sessions", json={
+        "name": "FloodRoute", "project": "flood", "idea": "Route ambulances",
+        "members": 2, "hours": 12,
+    }).json()["session"]["id"]
+
+    # Attach an in-flight scrutiny run: plan MUST return 409 unless allow_in_flight=true.
+    sc_id = store.create("scrutiny", {"project": "flood"}, "api")
+    store.start(sc_id)
+    sessions.attach(sid, "scrutiny", sc_id)
+    blocked = client.post(f"/api/sessions/{sid}/run-stage", json={
+        "stage": "plan", "inputs": {"goal": "Build FloodRoute MVP"},
+    })
+    assert blocked.status_code == 409
+    assert "scrutiny" in blocked.json()["detail"] and sc_id in blocked.json()["detail"]
+
+    # Simulate the exact live race: plan started at 18:40:11 without scrutiny,
+    # then scrutiny (attached earlier!) finished at 18:40:30.
+    pl_id = _make_run(store, "plan", project="flood", record={"tasks": []})
+    sessions.attach(sid, "plan", pl_id, [])
+    from forgemind.core.workflows import Outcome
+    store.succeed(sc_id, Outcome(sc_id, "scrutiny", "Verdict: reduce_scope", "md", {
+        "findings": [{"id": "F1", "severity": "blocker", "title": "Scope too large"}],
+        "report": {"verdict": "reduce_scope"},
+    }))
+    with closing(sqlite3.connect(tmp_path / "m.db")) as conn, conn:
+        conn.execute(
+            "UPDATE runs SET created_at='2026-12-28T18:40:03+05:00', "
+            "finished_at='2026-12-28T18:40:30+05:00' WHERE id=?", (sc_id,),
+        )
+        conn.execute(
+            "UPDATE runs SET created_at='2026-12-28T18:40:11+05:00', "
+            "finished_at='2026-12-28T18:40:20+05:00' WHERE id=?", (pl_id,),
+        )
+
+    view = graph.load_session_view(sid, sessions, store)
+    assert view is not None
+    stale_ids = [r.run_id for r in view.stale_runs]
+    assert stale_ids == [pl_id]
+    assert "finished after this run started" in view.stale_runs[0].stale_reason

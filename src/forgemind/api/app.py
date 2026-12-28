@@ -27,7 +27,7 @@ from ..core.runs import DONE, RunService, RunStore
 from ..execution import fix
 from ..execution.__main__ import load_proposal, record_apply
 from ..execution.tasks import STATUSES, TaskStore
-from ..hackathon import graph as session_graph
+from ..hackathon import graph as session_graph, rules as session_rules
 from ..hackathon.schemas import StageName
 from ..hackathon.store import SessionStore
 from ..memory.__main__ import propose_record
@@ -58,6 +58,18 @@ class NewSession(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     project: str = Field(min_length=1, max_length=100)
     idea: str = Field("", max_length=50_000)
+    members: int | None = Field(default=None, ge=1, le=100)
+    hours: float | None = Field(default=None, gt=0, le=1000)
+    deadline: str = Field("", max_length=120)
+    repo_url: str = Field("", max_length=500)
+
+
+class UpdateSession(BaseModel):
+    idea: str | None = Field(default=None, max_length=50_000)
+    members: int | None = Field(default=None, ge=1, le=100)
+    hours: float | None = Field(default=None, gt=0, le=1000)
+    deadline: str | None = Field(default=None, max_length=120)
+    repo_url: str | None = Field(default=None, max_length=500)
 
 
 class AttachRun(BaseModel):
@@ -69,6 +81,7 @@ class AttachRun(BaseModel):
 class RunStage(BaseModel):
     stage: StageName
     inputs: dict
+    allow_in_flight: bool = False
 
 
 class TaskStatusBody(BaseModel):
@@ -408,16 +421,49 @@ def create_app(service: RunService | None = None) -> FastAPI:
             for s in store_s.list()
         ]
 
+    def _validate_repo_url(url: str) -> str:
+        clean = url.strip()
+        if clean and not workflows.is_remote_target(clean):
+            raise HTTPException(422, "repo_url must be a GitHub URL")
+        return clean
+
     @app.post("/api/sessions", status_code=201)
     def create_session(body: NewSession):
+        repo_url = _validate_repo_url(body.repo_url)
         try:
-            s = sessions().create(body.name, body.project, body.idea)
+            s = sessions().create(
+                body.name,
+                body.project,
+                body.idea,
+                members=body.members,
+                hours=body.hours,
+                deadline=body.deadline,
+                repo_url=repo_url,
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         return session_graph.load_session_view(s.id, sessions(), service.store).model_dump()
 
     @app.get("/api/sessions/{session_id}")
     def get_session(session_id: str):
+        return session_or_404(session_id).model_dump()
+
+    @app.patch("/api/sessions/{session_id}")
+    def update_session(session_id: str, body: UpdateSession):
+        session_or_404(session_id)
+        updates: dict[str, object] = {}
+        for field in ("idea", "members", "hours", "deadline", "repo_url"):
+            if field in body.model_fields_set:
+                val = getattr(body, field)
+                if field == "repo_url":
+                    val = _validate_repo_url(str(val or ""))
+                elif field in ("idea", "deadline") and val is None:
+                    val = ""
+                updates[field] = val
+        try:
+            sessions().update_profile(session_id, **updates)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         return session_or_404(session_id).model_dump()
 
     @app.post("/api/sessions/{session_id}/attach")
@@ -432,12 +478,25 @@ def create_app(service: RunService | None = None) -> FastAPI:
 
     @app.post("/api/sessions/{session_id}/run-stage", status_code=202)
     def run_session_stage(session_id: str, body: RunStage):
-        session_or_404(session_id)
+        view = session_or_404(session_id)
+        effective_target = str(body.inputs.get("target") or "").strip()
+        if not effective_target and body.stage == "repository":
+            effective_target = view.session.repo_url
         if body.stage in ("repository", "opensource") and not workflows.is_remote_target(
-                str(body.inputs.get("target", ""))):
+                effective_target):
             raise HTTPException(422, "the API accepts GitHub URLs only")
         if body.stage == "fix":
             raise HTTPException(422, "fix runs from the command line or /api/fixes/propose")
+        if not body.allow_in_flight:
+            waiting = session_rules.in_flight_upstream(body.stage, view.runs)
+            if waiting:
+                labels = ", ".join(f"{r.stage} ({r.run_id})" for r in waiting)
+                raise HTTPException(
+                    409,
+                    f"upstream stage(s) still running: {labels}. "
+                    f"Wait for them to finish before running {body.stage}, "
+                    f"or confirm allow_in_flight to run without their results.",
+                )
         run_id: str | None = None
 
         def _rollback() -> None:

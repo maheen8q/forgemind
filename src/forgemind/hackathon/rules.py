@@ -4,9 +4,10 @@ No LLM calls here: every rule is inspectable, repeatable and unit-testable.
 """
 
 import json
+from datetime import datetime
 from typing import Any
 
-from .schemas import AttachedRun, Suggestion
+from .schemas import AttachedRun, ScrutinyBlocker, Suggestion
 
 # When a newer succeeded run of `trigger` arrives, earlier runs of these stages go stale.
 INVALIDATES: dict[str, tuple[str, ...]] = {
@@ -14,6 +15,14 @@ INVALIDATES: dict[str, tuple[str, ...]] = {
     "research": ("scrutiny", "plan"),
     "scrutiny": ("plan",),
     "repository": ("plan",),
+}
+
+# Upstream stages whose in-flight runs should finish before starting the target stage.
+UPSTREAM_STAGES: dict[str, tuple[str, ...]] = {
+    "scrutiny": ("rulebook", "research", "repository"),
+    "research": ("rulebook", "scrutiny"),
+    "plan": ("rulebook", "research", "scrutiny", "repository"),
+    "repository": ("rulebook", "research", "scrutiny", "plan"),
 }
 
 MAX_CONTEXT_ITEMS = 12
@@ -32,11 +41,30 @@ def _load_record(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _parse_ts(raw: Any) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def in_flight_upstream(stage: str, runs: list[AttachedRun]) -> list[AttachedRun]:
+    """Return attached upstream runs for `stage` that are still queued or running."""
+    deps = set(UPSTREAM_STAGES.get(stage, ()))
+    if not deps:
+        return []
+    return [r for r in runs if r.stage in deps and r.status in ("queued", "running")]
+
+
 def evaluate_runs(attached: list[AttachedRun],
                   run_rows: dict[str, dict[str, Any]]) -> list[AttachedRun]:
     """Attach live status from RunStore and compute stale/superseded flags chronologically.
 
     A failed child run never invalidates earlier succeeded results.
+    Also marks a downstream run stale if an upstream run finished AFTER the downstream
+    run started and was missing from its `input_run_ids` (catches concurrent-launch races).
     """
     enriched: list[AttachedRun] = []
     for item in attached:
@@ -61,10 +89,27 @@ def evaluate_runs(attached: list[AttachedRun],
         reason: str | None = None
         superseded = item.status == "succeeded" and latest_ok_seq.get(item.stage, -1) > item.seq
         if item.status == "succeeded" and not superseded:
+            item_created = _parse_ts((run_rows.get(item.run_id) or {}).get("created_at"))
             for trigger, targets in INVALIDATES.items():
-                if item.stage in targets and latest_ok_seq.get(trigger, -1) > item.seq:
+                if item.stage not in targets:
+                    continue
+                trig_seq = latest_ok_seq.get(trigger, -1)
+                if trig_seq < 0:
+                    continue
+                trig_id = latest_ok_id[trigger]
+                if trig_seq > item.seq:
                     stale = True
-                    reason = f"new {trigger} run {latest_ok_id[trigger]}"
+                    reason = f"new {trigger} run {trig_id}"
+                    break
+                trig_finished = _parse_ts((run_rows.get(trig_id) or {}).get("finished_at"))
+                if (
+                    item_created is not None
+                    and trig_finished is not None
+                    and trig_finished > item_created
+                    and trig_id not in item.input_run_ids
+                ):
+                    stale = True
+                    reason = f"{trigger} run {trig_id} finished after this run started"
                     break
         result.append(item.model_copy(update={
             "stale": stale,
@@ -222,34 +267,54 @@ def suggest_next_steps(runs: list[AttachedRun],
 
 def _rulebook_lines(run_id: str, rec: dict[str, Any], *, checks: bool = False) -> list[str]:
     lines = [f"[run={run_id}] Verified rulebook items:"]
-    for r in (rec.get("rules") or [])[:MAX_CONTEXT_ITEMS]:
-        if r.get("verified"):
-            flag = " [disqualifying]" if r.get("disqualifying") else ""
-            lines.append(f"- {r.get('id')}{flag}: {r.get('text')}")
-    for c in (rec.get("criteria") or [])[:MAX_CONTEXT_ITEMS]:
-        if c.get("verified"):
-            pts = c.get("points")
-            pts_txt = f" ({pts:g} pts)" if isinstance(pts, (int, float)) else ""
-            lines.append(f"- {c.get('id')}{pts_txt}: {c.get('name')}")
-    for d in (rec.get("deadlines") or [])[:MAX_CONTEXT_ITEMS]:
-        if d.get("verified"):
-            lines.append(f"- {d.get('id')}: {d.get('what')} — {d.get('when')}")
+    # Filter verified rules BEFORE limiting, and never drop disqualifying rules.
+    verified_rules = [r for r in (rec.get("rules") or []) if r.get("verified")]
+    verified_rules.sort(key=lambda r: 0 if r.get("disqualifying") else 1)
+    other_count = 0
+    omitted_rules = 0
+    for r in verified_rules:
+        if r.get("disqualifying"):
+            lines.append(f"- {r.get('id')} [disqualifying]: {r.get('text')}")
+        elif other_count < MAX_CONTEXT_ITEMS:
+            lines.append(f"- {r.get('id')}: {r.get('text')}")
+            other_count += 1
+        else:
+            omitted_rules += 1
+    if omitted_rules:
+        lines.append(f"- (... {omitted_rules} additional non-disqualifying rule(s) omitted)")
+    verified_criteria = [c for c in (rec.get("criteria") or []) if c.get("verified")]
+    for c in verified_criteria[:MAX_CONTEXT_ITEMS]:
+        pts = c.get("points")
+        pts_txt = f" ({pts:g} pts)" if isinstance(pts, (int, float)) else ""
+        lines.append(f"- {c.get('id')}{pts_txt}: {c.get('name')}")
+    verified_deadlines = [d for d in (rec.get("deadlines") or []) if d.get("verified")]
+    for d in verified_deadlines[:MAX_CONTEXT_ITEMS]:
+        lines.append(f"- {d.get('id')}: {d.get('what')} — {d.get('when')}")
     if checks:
-        for rc in (rec.get("rule_checks") or [])[:MAX_CONTEXT_ITEMS]:
-            if rc.get("status") in ("breaks", "at_risk"):
-                why = f": {rc.get('why')}" if rc.get("why") else ""
-                lines.append(f"- {rc.get('id')} ({rc.get('status')}){why}")
+        flagged = [
+            rc for rc in (rec.get("rule_checks") or [])
+            if rc.get("status") in ("breaks", "at_risk")
+        ]
+        flagged.sort(key=lambda rc: 0 if rc.get("status") == "breaks" else 1)
+        for rc in flagged:
+            why = f": {rc.get('why')}" if rc.get("why") else ""
+            lines.append(f"- {rc.get('id')} ({rc.get('status')}){why}")
     return lines if len(lines) > 1 else []
 
 
 def _research_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
     lines = [f"[run={run_id}] Usable research claims:"]
-    for c in (rec.get("claims") or [])[:MAX_CONTEXT_ITEMS]:
-        if c.get("quote_verified") and c.get("support") in ("supported", "partly"):
-            lines.append(
-                f"- {c.get('id')} [{c.get('source_id')}] ({c.get('support')}): "
-                f"{c.get('text')}"
-            )
+    usable = [
+        c for c in (rec.get("claims") or [])
+        if c.get("quote_verified") and c.get("support") in ("supported", "partly")
+    ]
+    for c in usable[:MAX_CONTEXT_ITEMS]:
+        lines.append(
+            f"- {c.get('id')} [{c.get('source_id')}] ({c.get('support')}): "
+            f"{c.get('text')}"
+        )
+    if len(usable) > MAX_CONTEXT_ITEMS:
+        lines.append(f"- (... {len(usable) - MAX_CONTEXT_ITEMS} additional research claim(s) omitted)")
     return lines if len(lines) > 1 else []
 
 
@@ -259,20 +324,42 @@ def _scrutiny_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
     if report.get("verdict"):
         summary = f" — {report.get('summary')}" if report.get("summary") else ""
         lines.append(f"- Verdict: {report.get('verdict')}{summary}")
-    for f in (rec.get("findings") or []):
-        if f.get("severity") in ("blocker", "major"):
-            title = f.get("title") or f.get("id") or "finding"
-            claim = f.get("claim") or ""
-            action = f.get("action") or ""
-            detail = f": {claim}" if claim else ""
-            fix_txt = f" (action: {action})" if action else ""
-            lines.append(f"- [{f.get('severity')}] {title}{detail}{fix_txt}")
-            if len(lines) >= MAX_CONTEXT_ITEMS + 2:
-                break
+    for chk in (rec.get("checks") or []):
+        if isinstance(chk, dict) and chk.get("detail"):
+            vtag = "verified" if chk.get("verified") else "unchecked"
+            lines.append(f"- Check [{vtag}]: {chk.get('detail')}")
+    # Sort blocker BEFORE major, and NEVER drop blocker findings.
+    findings = [
+        f for f in (rec.get("findings") or [])
+        if isinstance(f, dict) and f.get("severity") in ("blocker", "major")
+    ]
+    findings.sort(key=lambda f: 0 if f.get("severity") == "blocker" else 1)
+    major_count = 0
+    omitted_majors = 0
+    for f in findings:
+        sev = f.get("severity")
+        if sev == "major":
+            if major_count >= MAX_CONTEXT_ITEMS:
+                omitted_majors += 1
+                continue
+            major_count += 1
+        fid = f.get("id")
+        title = f.get("title") or fid or "finding"
+        label = f"{fid}: {title}" if fid and fid != title else str(title)
+        claim = f.get("claim") or ""
+        action = f.get("action") or ""
+        detail = f": {claim}" if claim else ""
+        fix_txt = f" (action: {action})" if action else ""
+        lines.append(f"- [{sev}] {label}{detail}{fix_txt}")
+    if omitted_majors:
+        lines.append(f"- (... {omitted_majors} additional major finding(s) omitted)")
     for ch in _scrutiny_blockers(rec):
         if ch.startswith(("open blocking challenge", "unresolved:")):
             lines.append(f"- {ch}")
-    for change in (report.get("changes") or [])[:5]:
+    top_risks = report.get("top_risks") or []
+    if top_risks:
+        lines.append(f"- Top risks: {', '.join(str(x) for x in top_risks)}")
+    for change in (report.get("changes") or [])[:MAX_CONTEXT_ITEMS]:
         lines.append(f"- Required change: {change}")
     return lines if len(lines) > 1 else []
 
@@ -281,13 +368,13 @@ def _repository_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
     commit = str(rec.get("commit") or "")[:10]
     head = f"[run={run_id}] Verified repository findings" + (f" (@ {commit}):" if commit else ":")
     lines = [head]
-    for f in (rec.get("findings") or [])[:MAX_CONTEXT_ITEMS]:
-        if f.get("verified"):
-            path = f.get("path") or ""
-            line = f.get("line")
-            loc = f"{path}:{line}" if line else path
-            review = f" [{f.get('review')}]" if f.get("review") else ""
-            lines.append(f"- {loc}{review}: {f.get('explanation') or ''}")
+    verified = [f for f in (rec.get("findings") or []) if f.get("verified")]
+    for f in verified[:MAX_CONTEXT_ITEMS]:
+        path = f.get("path") or ""
+        line = f.get("line")
+        loc = f"{path}:{line}" if line else path
+        review = f" [{f.get('review')}]" if f.get("review") else ""
+        lines.append(f"- {loc}{review}: {f.get('explanation') or ''}")
     return lines if len(lines) > 1 else []
 
 
@@ -353,3 +440,54 @@ def child_context(stage: str, runs: list[AttachedRun],
         add_section("rulebook", lambda rid, rec: _rulebook_lines(rid, rec, checks=True))
         add_section("research", _research_lines)
     return "\n\n".join(parts), used_ids
+
+
+def required_plan_constraints(
+    runs: list[AttachedRun],
+    run_rows: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Return mandatory rulebook breaks and fresh scrutiny blockers for plan validation."""
+    ok = latest_succeeded_by_stage(runs)
+    required: list[str] = []
+    rb = ok.get("rulebook")
+    if rb and not rb.stale:
+        rb_rec = _load_record(run_rows.get(rb.run_id)) or {}
+        for rc in rb_rec.get("rule_checks") or []:
+            if rc.get("status") == "breaks":
+                required.append(f"rule {rc.get('id')} (breaks): {rc.get('why') or ''}".strip())
+    sc = ok.get("scrutiny")
+    if sc and not sc.stale:
+        sc_rec = _load_record(run_rows.get(sc.run_id)) or {}
+        for f in sc_rec.get("findings") or []:
+            if isinstance(f, dict) and f.get("severity") == "blocker":
+                fid = f.get("id") or "blocker"
+                title = f.get("title") or fid
+                required.append(f"{fid} (blocker): {title}")
+    return required
+
+
+def scrutiny_blocker_items(
+    runs: list[AttachedRun],
+    run_rows: dict[str, dict[str, Any]],
+) -> list[ScrutinyBlocker]:
+    """Extract blocker and major findings from the latest fresh scrutiny run."""
+    sc = latest_succeeded_by_stage(runs).get("scrutiny")
+    if sc is None or sc.stale:
+        return []
+    rec = _load_record(run_rows.get(sc.run_id)) or {}
+    raw_findings = [
+        f for f in (rec.get("findings") or [])
+        if isinstance(f, dict) and f.get("severity") in ("blocker", "major")
+    ]
+    raw_findings.sort(key=lambda f: 0 if f.get("severity") == "blocker" else 1)
+    items: list[ScrutinyBlocker] = []
+    for f in raw_findings[:MAX_CONTEXT_ITEMS]:
+        title = str(f.get("title") or f.get("id") or "Finding").strip()
+        items.append(ScrutinyBlocker(
+            run_id=sc.run_id,
+            title=title,
+            severity=str(f.get("severity")),
+            claim=str(f.get("claim") or "").strip(),
+            action=str(f.get("action") or "").strip(),
+        ))
+    return items

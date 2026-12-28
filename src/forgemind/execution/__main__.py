@@ -89,6 +89,14 @@ def main(argv=None):
     plan.add_argument("--capacity-hours", type=float, default=None)
     plan.add_argument("--replan", action="store_true",
                       help="replace unfinished tasks while keeping done tasks")
+    plan.add_argument("--elapsed-hours", type=float, default=None,
+                      help="wall-clock hackathon window in hours")
+    plan.add_argument("--reserve-hours", type=float, default=None,
+                      help="contingency reserve in person-hours kept unallocated")
+    plan.add_argument("--max-revisions", type=int, default=0,
+                      help="bounded validation-and-revision attempts (0-5)")
+    plan.add_argument("--strict", action="store_true",
+                      help="run full deterministic scheduling and constraint validation")
     sub.add_parser("tasks").add_argument("--project", required=True)
     status = sub.add_parser("status")
     status.add_argument("id", type=int)
@@ -136,6 +144,14 @@ def main(argv=None):
             inputs = {"goal": args.goal, "project": args.project, "replan": args.replan}
             if args.capacity_hours is not None:
                 inputs["capacity_hours"] = args.capacity_hours
+            if args.elapsed_hours is not None:
+                inputs["elapsed_hours"] = args.elapsed_hours
+            if args.reserve_hours is not None:
+                inputs["reserve_hours"] = args.reserve_hours
+            if args.max_revisions:
+                inputs["max_revisions"] = args.max_revisions
+            if args.strict:
+                inputs["strict_validation"] = True
             _, outcome = service.execute("plan", inputs)
             for w in outcome.record.get("warnings") or []:
                 print(w)
