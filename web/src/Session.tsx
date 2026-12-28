@@ -23,6 +23,7 @@ export function Session({
   const [stageInput, setStageInput] = useState("");
   const [members, setMembers] = useState("3");
   const [hours, setHours] = useState("12");
+  const [replan, setReplan] = useState(false);
   const [target, setTarget] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -43,6 +44,7 @@ export function Session({
   }, []);
 
   const current = sessions.find((s) => s.session.id === selectedId) ?? null;
+  const hasExistingPlan = current?.latest_by_stage.plan?.status === "succeeded";
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -96,6 +98,9 @@ export function Session({
       inputs.question = stageInput;
     } else if (stageToRun === "plan") {
       inputs.goal = stageInput || current.session.idea;
+      const cap = Number(members) * Number(hours);
+      if (Number.isFinite(cap) && cap > 0) inputs.capacity_hours = cap;
+      if (replan || hasExistingPlan) inputs.replan = true;
     }
     try {
       const res = await api.runStage(current.session.id, { stage: stageToRun, inputs });
@@ -355,12 +360,13 @@ export function Session({
                 }
               />
             </label>
-            {stageToRun === "scrutiny" && (
+            {(stageToRun === "scrutiny" || stageToRun === "plan") && (
               <div className="grid-2">
                 <label>
                   <span>Team size</span>
                   <input
                     type="number"
+                    min={1}
                     value={members}
                     onChange={(e) => setMembers(e.target.value)}
                   />
@@ -369,11 +375,27 @@ export function Session({
                   <span>Hours per person</span>
                   <input
                     type="number"
+                    min={1}
                     value={hours}
                     onChange={(e) => setHours(e.target.value)}
                   />
                 </label>
               </div>
+            )}
+            {stageToRun === "plan" && (
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={replan || Boolean(hasExistingPlan)}
+                  disabled={Boolean(hasExistingPlan)}
+                  onChange={(e) => setReplan(e.target.checked)}
+                />
+                <span>
+                  {hasExistingPlan
+                    ? `Replace unfinished tasks and keep done tasks (${Number(members) * Number(hours) || 0}h capacity)`
+                    : `Replace unfinished tasks if a plan already exists (${Number(members) * Number(hours) || 0}h capacity)`}
+                </span>
+              </label>
             )}
             <button className="primary">
               <span>Run {stageToRun}</span>

@@ -11,7 +11,8 @@ from .schemas import AttachedRun, Suggestion
 # When a newer succeeded run of `trigger` arrives, earlier runs of these stages go stale.
 INVALIDATES: dict[str, tuple[str, ...]] = {
     "rulebook": ("scrutiny", "plan", "fix"),
-    "research": ("scrutiny",),
+    "research": ("scrutiny", "plan"),
+    "scrutiny": ("plan",),
     "repository": ("plan",),
 }
 
@@ -219,50 +220,117 @@ def suggest_next_steps(runs: list[AttachedRun],
     return suggestions
 
 
+def _rulebook_lines(run_id: str, rec: dict[str, Any], *, checks: bool = False) -> list[str]:
+    lines = [f"[run={run_id}] Verified rulebook items:"]
+    for r in (rec.get("rules") or [])[:MAX_CONTEXT_ITEMS]:
+        if r.get("verified"):
+            flag = " [disqualifying]" if r.get("disqualifying") else ""
+            lines.append(f"- {r.get('id')}{flag}: {r.get('text')}")
+    for c in (rec.get("criteria") or [])[:MAX_CONTEXT_ITEMS]:
+        if c.get("verified"):
+            pts = c.get("points")
+            pts_txt = f" ({pts:g} pts)" if isinstance(pts, (int, float)) else ""
+            lines.append(f"- {c.get('id')}{pts_txt}: {c.get('name')}")
+    for d in (rec.get("deadlines") or [])[:MAX_CONTEXT_ITEMS]:
+        if d.get("verified"):
+            lines.append(f"- {d.get('id')}: {d.get('what')} — {d.get('when')}")
+    if checks:
+        for rc in (rec.get("rule_checks") or [])[:MAX_CONTEXT_ITEMS]:
+            if rc.get("status") in ("breaks", "at_risk"):
+                why = f": {rc.get('why')}" if rc.get("why") else ""
+                lines.append(f"- {rc.get('id')} ({rc.get('status')}){why}")
+    return lines if len(lines) > 1 else []
+
+
+def _research_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
+    lines = [f"[run={run_id}] Usable research claims:"]
+    for c in (rec.get("claims") or [])[:MAX_CONTEXT_ITEMS]:
+        if c.get("quote_verified") and c.get("support") in ("supported", "partly"):
+            lines.append(
+                f"- {c.get('id')} [{c.get('source_id')}] ({c.get('support')}): "
+                f"{c.get('text')}"
+            )
+    return lines if len(lines) > 1 else []
+
+
+def _scrutiny_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
+    lines = [f"[run={run_id}] Scrutiny findings and verdict:"]
+    report = rec.get("report") or {}
+    if report.get("verdict"):
+        summary = f" — {report.get('summary')}" if report.get("summary") else ""
+        lines.append(f"- Verdict: {report.get('verdict')}{summary}")
+    for f in (rec.get("findings") or []):
+        if f.get("severity") in ("blocker", "major"):
+            title = f.get("title") or f.get("id") or "finding"
+            claim = f.get("claim") or ""
+            action = f.get("action") or ""
+            detail = f": {claim}" if claim else ""
+            fix_txt = f" (action: {action})" if action else ""
+            lines.append(f"- [{f.get('severity')}] {title}{detail}{fix_txt}")
+            if len(lines) >= MAX_CONTEXT_ITEMS + 2:
+                break
+    for ch in _scrutiny_blockers(rec):
+        if ch.startswith(("open blocking challenge", "unresolved:")):
+            lines.append(f"- {ch}")
+    for change in (report.get("changes") or [])[:5]:
+        lines.append(f"- Required change: {change}")
+    return lines if len(lines) > 1 else []
+
+
+def _repository_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
+    commit = str(rec.get("commit") or "")[:10]
+    head = f"[run={run_id}] Verified repository findings" + (f" (@ {commit}):" if commit else ":")
+    lines = [head]
+    for f in (rec.get("findings") or [])[:MAX_CONTEXT_ITEMS]:
+        if f.get("verified"):
+            path = f.get("path") or ""
+            line = f.get("line")
+            loc = f"{path}:{line}" if line else path
+            review = f" [{f.get('review')}]" if f.get("review") else ""
+            lines.append(f"- {loc}{review}: {f.get('explanation') or ''}")
+    return lines if len(lines) > 1 else []
+
+
+def _plan_lines(run_id: str, rec: dict[str, Any]) -> list[str]:
+    lines = [f"[run={run_id}] Current plan design:"]
+    design = rec.get("design") or {}
+    if isinstance(design, dict):
+        if design.get("summary"):
+            lines.append(f"- Summary: {design.get('summary')}")
+        for comp in (design.get("components") or [])[:MAX_CONTEXT_ITEMS]:
+            if isinstance(comp, dict) and comp.get("name"):
+                resp = f": {comp.get('responsibility')}" if comp.get("responsibility") else ""
+                lines.append(f"- Component {comp.get('name')}{resp}")
+    for w in (rec.get("warnings") or [])[:5]:
+        lines.append(f"- Warning: {w}")
+    return lines if len(lines) > 1 else []
+
+
 def child_context(stage: str, runs: list[AttachedRun],
                   run_rows: dict[str, dict[str, Any]]) -> tuple[str, list[str]]:
-    """Build upstream context citing exact run IDs for a child workflow.
+    """Build structured upstream context citing exact run IDs for a child workflow.
 
-    Only usable/verified items are included; rejected research claims are excluded.
+    Only verified/usable items are included; rejected research claims and unverified
+    citations are excluded.
     """
     ok = latest_succeeded_by_stage(runs)
     parts: list[str] = []
     used_ids: list[str] = []
 
+    def add_section(src_stage: str, builder) -> None:
+        item = ok.get(src_stage)
+        if not item:
+            return
+        rec = _load_record(run_rows.get(item.run_id)) or {}
+        lines = builder(item.run_id, rec)
+        if lines:
+            parts.append("\n".join(lines))
+            used_ids.append(item.run_id)
+
     if stage == "scrutiny":
-        rb = ok.get("rulebook")
-        if rb:
-            rec = _load_record(run_rows.get(rb.run_id)) or {}
-            lines = [f"[run={rb.run_id}] Verified rulebook items:"]
-            for r in (rec.get("rules") or [])[:MAX_CONTEXT_ITEMS]:
-                if r.get("verified"):
-                    lines.append(f"- {r.get('id')}: {r.get('text')}")
-            for c in (rec.get("criteria") or [])[:MAX_CONTEXT_ITEMS]:
-                if c.get("verified"):
-                    pts = c.get("points")
-                    pts_txt = f" ({pts:g} pts)" if isinstance(pts, (int, float)) else ""
-                    lines.append(f"- {c.get('id')}{pts_txt}: {c.get('name')}")
-            for d in (rec.get("deadlines") or [])[:MAX_CONTEXT_ITEMS]:
-                if d.get("verified"):
-                    lines.append(f"- {d.get('id')}: {d.get('what')} — {d.get('when')}")
-            if len(lines) > 1:
-                parts.append("\n".join(lines))
-                used_ids.append(rb.run_id)
-
-        rs = ok.get("research")
-        if rs:
-            rec = _load_record(run_rows.get(rs.run_id)) or {}
-            lines = [f"[run={rs.run_id}] Usable research claims:"]
-            for c in (rec.get("claims") or [])[:MAX_CONTEXT_ITEMS]:
-                if c.get("quote_verified") and c.get("support") in ("supported", "partly"):
-                    lines.append(
-                        f"- {c.get('id')} [{c.get('source_id')}] ({c.get('support')}): "
-                        f"{c.get('text')}"
-                    )
-            if len(lines) > 1:
-                parts.append("\n".join(lines))
-                used_ids.append(rs.run_id)
-
+        add_section("rulebook", _rulebook_lines)
+        add_section("research", _research_lines)
+        add_section("repository", _repository_lines)
     elif stage == "research":
         sc = ok.get("scrutiny")
         if sc:
@@ -273,12 +341,15 @@ def child_context(stage: str, runs: list[AttachedRun],
                 lines.extend(f"- {b}" for b in blockers[:MAX_CONTEXT_ITEMS])
                 parts.append("\n".join(lines))
                 used_ids.append(sc.run_id)
-
+        add_section("rulebook", _rulebook_lines)
     elif stage == "plan":
-        for src_stage in ("scrutiny", "repository", "rulebook"):
-            item = ok.get(src_stage)
-            if item and item.summary:
-                parts.append(f"[run={item.run_id}] {src_stage}: {item.summary}")
-                used_ids.append(item.run_id)
-
+        add_section("rulebook", lambda rid, rec: _rulebook_lines(rid, rec, checks=True))
+        add_section("research", _research_lines)
+        add_section("scrutiny", _scrutiny_lines)
+        add_section("repository", _repository_lines)
+    elif stage == "repository":
+        add_section("scrutiny", _scrutiny_lines)
+        add_section("plan", _plan_lines)
+        add_section("rulebook", lambda rid, rec: _rulebook_lines(rid, rec, checks=True))
+        add_section("research", _research_lines)
     return "\n\n".join(parts), used_ids

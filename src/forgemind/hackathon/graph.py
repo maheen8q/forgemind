@@ -104,4 +104,16 @@ def prepare_stage_inputs(stage: str, raw_inputs: dict, session_id: str,
     elif stage == "plan" and extra:
         existing = str(inputs.get("goal") or "").strip()
         inputs["goal"] = f"{existing}\n\n{extra}".strip() if existing else extra
+    elif stage == "repository":
+        q_parts: list[str] = []
+        existing = str(inputs.get("question") or "").strip()
+        if existing:
+            q_parts.append(existing)
+        idea_txt = view.session.idea.strip()
+        if idea_txt and idea_txt not in existing:
+            q_parts.append(f"Session idea: {idea_txt}")
+        if extra:
+            q_parts.append(extra)
+        if q_parts:
+            inputs["question"] = "\n\n".join(q_parts)
     return inputs, used_ids

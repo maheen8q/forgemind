@@ -318,3 +318,101 @@ def test_no_class_shadows_builtin_types_without_future_annotations():
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in builtins_to_watch:
                         offenders.append(f"{path.name}:{node.name}.{m.name}")
     assert offenders == [], f"Add `from __future__ import annotations` to: {offenders}"
+
+
+def test_plan_receives_real_blockers_rules_research_and_repo_citations(tmp_path):
+    db = tmp_path / "m.db"
+    runs, sessions = RunStore(db), SessionStore(db)
+    s = sessions.create("Spring Hack", "hack", idea="Offline flood routing")
+    rb = _make_run(runs, "rulebook", summary="Rules: 1/1", record={
+        "rules": [{"id": "R1", "text": "No pre-built code", "disqualifying": True, "verified": True}],
+        "criteria": [{"id": "C1", "name": "Reliability", "points": 40, "verified": True}],
+        "deadlines": [{"id": "D1", "what": "Demo", "when": "Day 2 12:00", "verified": True}],
+        "rule_checks": [{"id": "R1", "status": "at_risk", "why": "reusing starter template"}],
+    })
+    rs = _make_run(runs, "research", summary="Sources: 1 | claims: 1", record={
+        "claims": [
+            {"id": "K1", "source_id": "S1", "text": "SQLite handles 1-user writes safely",
+             "quote_verified": True, "support": "supported"},
+            {"id": "K2", "source_id": "S2", "text": "REJECTED CLAIM",
+             "quote_verified": False, "support": "unchecked"},
+        ],
+    })
+    sc = _make_run(runs, "scrutiny", summary="Verdict: pivot | findings: 1", record={
+        "findings": [
+            {"id": "F1", "severity": "blocker", "title": "Needs a GPU you do not have",
+             "claim": "Model requires 24GB VRAM", "action": "Switch to CPU model"},
+        ],
+        "report": {"verdict": "pivot", "summary": "Drop GPU requirement", "changes": ["Use SQLite + CPU"]},
+    })
+    rp = _make_run(runs, "repository", summary="Citations: 1/1", record={
+        "commit": "abcdef123456",
+        "findings": [
+            {"path": "router.py", "line": 42, "explanation": "main routing loop",
+             "verified": True, "review": "holds"},
+            {"path": "ghost.py", "line": 9, "explanation": "SHOULD NOT APPEAR",
+             "verified": False, "review": "disputed"},
+        ],
+    })
+    for stage, rid in (("rulebook", rb), ("research", rs), ("scrutiny", sc), ("repository", rp)):
+        sessions.attach(s.id, stage, rid)
+
+    inputs, used = graph.prepare_stage_inputs("plan", {"goal": "Build MVP"}, s.id, sessions, runs)
+    goal = inputs["goal"]
+    assert set(used) == {rb, rs, sc, rp}
+    assert "No pre-built code" in goal and "[disqualifying]" in goal
+    assert "reusing starter template" in goal
+    assert "SQLite handles 1-user writes safely" in goal and "REJECTED CLAIM" not in goal
+    assert "Needs a GPU you do not have" in goal and "Switch to CPU model" in goal
+    assert "router.py:42" in goal and "SHOULD NOT APPEAR" not in goal
+
+
+def test_new_research_and_scrutiny_both_mark_existing_plan_stale(tmp_path):
+    db = tmp_path / "m.db"
+    runs, sessions = RunStore(db), SessionStore(db)
+    s = sessions.create("Spring Hack", "hack")
+    pl = _make_run(runs, "plan", record={"design": {"summary": "v1"}, "tasks": []})
+    sessions.attach(s.id, "plan", pl)
+
+    # New research marks plan stale.
+    rs = _make_run(runs, "research", record={"claims": []})
+    sessions.attach(s.id, "research", rs)
+    v1 = graph.load_session_view(s.id, sessions, runs)
+    assert [r.run_id for r in v1.stale_runs] == [pl]
+    assert "research" in v1.stale_runs[0].stale_reason
+
+    # Fresh plan clears staleness; then new scrutiny saying pivot marks it stale again.
+    pl2 = _make_run(runs, "plan", record={"design": {"summary": "v2"}, "tasks": []})
+    sessions.attach(s.id, "plan", pl2)
+    sc = _make_run(runs, "scrutiny", record={"findings": [], "report": {"verdict": "pivot"}})
+    sessions.attach(s.id, "scrutiny", sc)
+    v2 = graph.load_session_view(s.id, sessions, runs)
+    assert [r.run_id for r in v2.stale_runs] == [pl2]
+    assert "scrutiny" in v2.stale_runs[0].stale_reason
+
+
+def test_repository_stage_receives_idea_blockers_and_plan_design(tmp_path):
+    db = tmp_path / "m.db"
+    runs, sessions = RunStore(db), SessionStore(db)
+    s = sessions.create("Spring Hack", "hack", idea="Offline flood routing")
+    sc = _make_run(runs, "scrutiny", record={
+        "findings": [{"id": "F1", "severity": "blocker", "title": "No offline map cache",
+                      "claim": "Fails without Wi-Fi", "action": "Cache tiles locally"}],
+        "report": {"verdict": "reduce_scope"},
+    })
+    pl = _make_run(runs, "plan", record={
+        "design": {"summary": "Thin FastAPI + SQLite app",
+                   "components": [{"name": "router", "responsibility": "shortest safe path"}]},
+    })
+    sessions.attach(s.id, "scrutiny", sc)
+    sessions.attach(s.id, "plan", pl)
+
+    inputs, used = graph.prepare_stage_inputs("repository", {"target": "https://github.com/o/r",
+                                                             "question": "Where is routing?"},
+                                              s.id, sessions, runs)
+    q = inputs["question"]
+    assert set(used) == {sc, pl}
+    assert "Offline flood routing" in q
+    assert "No offline map cache" in q
+    assert "Thin FastAPI + SQLite app" in q
+    assert "Component router: shortest safe path" in q
