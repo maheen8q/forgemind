@@ -4,7 +4,7 @@ A personal multi-agent **engineering intelligence and execution companion** that
 
 Hackathon orchestration is the flagship loop, and every underlying workflow (`scrutiny`, `research`, `repository`, `rulebook`, `plan`, `fix`, `mentor`, `opensource`) also runs independently through both the CLI and the local web workspace.
 
-**Last updated:** 27 Dec 2026 · **Target:** working release on 31 Dec 2026 · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
+**Last updated:** 28 Dec 2026 · **Version:** `0.4.0` · **Next hard date:** 1 January 2027 · **Automated baseline:** `146 passed, 1 skipped` (`pytest -q`, 86s) · `2/2` offline evals
 
 ## Status
 
@@ -17,14 +17,14 @@ Levels: **1** implemented and tested · **2** implemented, not adequately tested
 | Specialist independence | 3 | Three prompts on one model; no separate tools or cross-examination between specialists |
 | Deterministic verification | 3 | Hours, one capacity formula, quote matching. Capacity inputs are extracted by the model and checked for presence |
 | Run records (JSON + Markdown) | 1 | Stored in SQLite and `runs/`, read back by the API, Hackathon sessions, memory proposals, and mentor stage 2 |
-| Research: web and papers | 2 | Exact reject reasons (`bad_source_id`, `too_short`, `quote_not_found`), `YieldStats`, `## Yield` report section, neutralized context. arXiv and OpenAlex run live (27 Dec); Tavily not yet run live |
+| Research: web and papers | 1 | Exact reject reasons (`bad_source_id`, `too_short`, `quote_not_found`), `YieldStats`, `## Yield` report section, neutralized context. **Live verified (28 Dec):** Tavily, arXiv, and OpenAlex all `OK` (`--check-search`); full run `10 sources \| 4 claims \| 0 problems` (`20261228-162115-ef8f`) |
 | Citation checking | 2 | Code verifies quotes against the named source; a second model call judges support. Ran live; claims not yet audited by hand |
-| Repository intelligence | 2 | Shallow clone, Python symbol index (`ast`), search-and-read loop, checked `file:line` citations. Cloning tested on a real repo; no live model run yet |
-| Engineering planning & execution | 2 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks; `fix` workflow with `diff_hash` verification, expanded sandbox secret exclusions, and explicit `apply <run_id>`. Live Docker Desktop test still pending |
+| Repository intelligence | 1 | Shallow clone, Python symbol index (`ast`), search-and-read loop, checked `file:line` citations. **Live verified (28 Dec):** `multiprocessing-logging` @ `3449c4e`, `explore 1/4 → answer → cross-examine`, `1/1 verified \| 0 disputed` (`20261228-161700-240e`) |
+| Engineering planning & execution | 1 | `plan` graph (`design -> tasks -> check`) with `hours`, `capacity_warnings`, atomic `replan` preserving `done` tasks; `fix` workflow with `diff_hash` verification, expanded sandbox secret exclusions, and explicit `apply <run_id>`. **Live verified (28 Dec, WSL Docker):** `build-sandbox`, `test evals\demo_bug` (`2 failed, 1 passed` in 0.05s), and `fix` retry → `PASS` (`20261228-162143-a985`, `apply` tested with fake runner) |
 | Persistent memory | 1 | SQLite with project isolation, approval gate, `timeout=10`, and atomic duplicate-free `add_proposed_unique()` (`BEGIN IMMEDIATE`). One live run (27 Dec) applied and cited a saved decision |
-| Mentor mode | 2 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answers/rubrics; zero web search; XML tag neutralization |
-| Rulebook or brief check | 2 | Extracts rules, deadlines, and judging points; checks an idea; code verifies quotes and flags missed rule sentences. No live model run yet |
-| Open-source workflow | 2 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` parser and GET fetcher, safe relative-path check, minimum 6-char quote length, tight line-span & excerpt `read_ranges` citation checks, prompt-injection neutralization, zero write-back calls |
+| Mentor mode | 1 | Two-branch LangGraph workflow (`pose_question` or `assess_and_explain`); `QuestionDraft` structurally omits answers/rubrics; zero web search; XML tag neutralization. **Live verified (28 Dec):** `ask` (191 tok, 16s, no leaked answer) → `answer` (`strong`, 453 tok, 6s) |
+| Rulebook or brief check | 1 | Extracts rules, deadlines, and judging points; checks an idea; code verifies quotes and flags missed rule sentences. **Live verified (28 Dec):** `sample.md` → `Rules: 2/3 quotes found \| to read yourself: 0` (`20261228-161555-4f2f`) |
+| Open-source workflow | 1 | Strict read-only `github.com/<owner>/<repo>/issues/<n>` parser and GET fetcher, safe relative-path check, minimum 6-char quote length, tight line-span & excerpt `read_ranges` citation checks, prompt-injection neutralization, zero write-back calls. **Live verified (28 Dec):** `psf/requests#6860` @ `411597aec6`, verified `src/requests/adapters.py:169` (23,041 tok, 9s) |
 | Hackathon session orchestration | 2 | SQLite sessions linking `rulebook`, `research`, `scrutiny`, `repository`, `plan`, and `fix` runs with failure-safe `prepare -> attach -> enqueue` rollback (zero orphaned background runs) |
 | Run service and API | 1 | 8 registered workflows with `read_only`/`requires_approval` flags, injected single-DB path (`service.store.path`), typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), temp-file-free `/api/memory/propose`, allow-listed Fix Approval API (single-use code printed server-side only + `diff_hash`). Local only; one live scrutiny run succeeded (27 Dec) |
 | Web interface | 2 | Redesigned light/dark React + Vite + TypeScript workspace (`web/src/`, `Geist` / `Geist Mono`, dark rail, split Hackathon session view, Recent Runs table) covering New Run, Run View, Hackathon Session, Tasks, Fix Approval, Mentor, Open Source, and Memory. No automated browser UI tests yet |
@@ -44,9 +44,9 @@ The following correctness, security, and reliability fixes are verified on the c
 
 ## Known weaknesses
 
-- First live research runs gave only 1–2 claims from 10 paper sources; cause not yet investigated.
-- Tavily web search, repository analysis, rulebook checking, mentor, open-source planning, and live Docker Desktop sandboxing have not yet been run end-to-end against live providers/Docker.
-- Repository symbols are Python-only (`ast`); other languages rely on text search. A verified citation confirms the line exists, not that the explanation is correct.
+- Earlier live research runs gave only 1–2 claims from 10 paper sources; the 28 Dec live run produced 4 claims (`0 problems`) with Tavily + arXiv + OpenAlex, though claim yield should still be evaluated across diverse queries.
+- Live Docker **Desktop** has not been tested (WSL2 Docker `29.1.3` passed `build-sandbox`, `test`, and `fix`). `fix apply` has only been exercised against a fake runner, not yet on a live repo edit.
+- Repository symbols are Python-only (`ast`); other languages rely on text search. A verified citation confirms the line exists verbatim (for example, `psf/requests#6860` cited a docstring/comment line rather than executable code), not that the explanation is complete.
 - Memory ranking uses keyword matching and applies only above 12 entries; subtle cross-entry conflicts are not yet eval-tested.
 - Capacity figures are attached to the run rather than individual findings, and model-extracted inputs can still be mapped to the wrong field.
 - PDF line-break hyphens and curly quotes can cause false quote mismatches; scanned PDFs need OCR.
@@ -211,4 +211,4 @@ Start with `core/workflows.py` (registry) → `core/context.py` (inputs & DB pat
 
 ## Roadmap
 
-Daily milestones and risks are tracked in [docs/PLAN.md](docs/PLAN.md). Next up after merging `fix/p0-stabilization` and `feat/ui-redesign`: a live smoke pass across all workflows against real providers/Docker, followed by P1 quality and orchestration improvements.
+Daily milestones and risks are tracked in [docs/PLAN.md](docs/PLAN.md). Release `v0.4.0` completes T1–T11, P0 stabilization (`#2`), the UI redesign (`#1`), and the 28 Dec live smoke pass. Next up: P1 quality and orchestration improvements (cross-table SQLite transaction for `runs` + `session_runs`, checkpointing/resume, subtle memory conflict evals, executable-code citation preference, and automated browser UI tests).

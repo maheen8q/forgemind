@@ -132,7 +132,10 @@ open-source workflow ships as a first version.
 | T6 | Two-branch `mentor` workflow (structural separation: no answer/explanation/rubric in `QuestionDraft`, zero web search) | Windows pytest: 123 passed, 1 skipped |
 | T7 | Strictly read-only `opensource` workflow (strict GitHub issue URL parser, verified `file:line`+quote citations, injection defense) | Windows pytest: 133 passed, 1 skipped (committed `b8b762a`) |
 | T8–T9 | Workflow capability flags (`read_only`, `requires_approval`), typed SSE events (`kind`, `duration_ms`, `payload`, `is_error`), Tasks API, allow-listed Fix Approval API (single-use terminal code + `diff_hash`), plain-CSS light/dark `web/src/` UI | Windows pytest: 137 passed, 1 skipped; `tsc --noEmit && vite build` passed (0 vulnerabilities) |
-| T10 | Paced sequential `evals/runner.py` (never reads `expected.md`), offline E2E `tests/test_integration.py`, updated `README.md` and `docs/PLAN.md` | Pending Windows pytest |
+| T10 | Paced sequential `evals/runner.py` (never reads `expected.md`), offline E2E `tests/test_integration.py`, updated `README.md` and `docs/PLAN.md` | Windows pytest: 140 passed, 1 skipped (`0950126`); `2/2` offline evals |
+| P0 + UI | PR #1 (`feat/ui-redesign`, `fae03f1`) and PR #2 (`fix/p0-stabilization`, `a931d3b`, 6 P0 fixes + regression tests) | Windows pytest: 146 passed, 1 skipped (86.37s); `tsc --noEmit && vite build` passed |
+| Live smoke | Live pass on real Gemini, Tavily, arXiv, OpenAlex, GitHub, and WSL2 Docker (`29.1.3`) | **PASS (28 Dec 2026):** `--check-search` 3/3, `research` 10 src / 4 claims, `rulebook` 2/3, `repo` 1/1, `mentor` ask→answer `strong`, `opensource` `psf/requests#6860`, Docker `build-sandbox` + `test` + `fix` retry→PASS |
+| T11 | Release `v0.4.0`: bump `pyproject.toml` (`0.3.0` → `0.4.0`), record live smoke results in `README.md` & `docs/PLAN.md` | Ready to tag `v0.4.0` |
 
 ### Architectural decisions from external review (`microsoft/agentic-factory-hack`)
 
