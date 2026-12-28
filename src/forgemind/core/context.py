@@ -33,6 +33,7 @@ class Context:
     emit: Callable[[str], None] = lambda stage: None
     workdir: Path = Path(".forgemind")
     run_id: str = ""  # set by the run service, so history, report and record agree
+    db_path: Path | None = None  # injected by RunService so workflows share one database
     usage: UsageMetadataCallbackHandler = field(default_factory=UsageMetadataCallbackHandler)
 
     @property
@@ -61,9 +62,16 @@ class Context:
     def tokens(self) -> int:
         return sum(u.get("total_tokens", 0) for u in self.usage.usage_metadata.values())
 
+    def resolved_db_path(self) -> Path:
+        """Database path for this run: injected db_path, ctx.env override, or default."""
+        if self.db_path is not None:
+            return Path(self.db_path)
+        override = self.env.get("FORGEMIND_MEMORY")
+        return Path(override) if override else memory.default_path()
+
     def recall(self, query: str, project: str | None) -> str:
         """Approved memory for this project, as a text block ("" if none)."""
-        entries = memory.Store(memory.default_path()).relevant(query, project)
+        entries = memory.Store(self.resolved_db_path()).relevant(query, project)
         if entries:
             log.info("memory: %s", ", ".join(f"M{e.id}" for e in entries))
         return memory.context_block(entries)

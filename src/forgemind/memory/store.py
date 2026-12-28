@@ -53,7 +53,7 @@ class Store:
             db.execute(SCHEMA)
 
     def _db(self):
-        db = sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         return closing(db)  # close promptly: Windows locks open files
 
@@ -92,6 +92,42 @@ class Store:
                 db.execute("UPDATE entries SET status='superseded', superseded_by=? WHERE id=?",
                            (new, supersedes))
         return new
+
+    def add_proposed_unique(self, texts: list[str], kind: str, project: str | None,
+                            origin: str) -> list[int]:
+        """Atomically insert proposed entries that do not already exist for this project."""
+        if kind not in KINDS:
+            raise ValueError(f"kind must be one of: {', '.join(KINDS)}")
+        norm_project = None if kind in PROFILE_KINDS else _name(project)
+        if kind in PROJECT_KINDS and not norm_project:
+            raise ValueError(f"a {kind} needs a project")
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        added: list[int] = []
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                rows = (
+                    db.execute("SELECT text FROM entries WHERE project = ?", (norm_project,))
+                    if norm_project is not None
+                    else db.execute("SELECT text FROM entries WHERE project IS NULL")
+                )
+                seen = {r[0] for r in rows}
+                for raw in texts:
+                    text = " ".join(raw.split())
+                    if not text or text in seen:
+                        continue
+                    cur = db.execute(
+                        "INSERT INTO entries (project, kind, text, origin, status, created_at) "
+                        "VALUES (?, ?, ?, ?, 'proposed', ?)",
+                        (norm_project, kind, text, origin, now),
+                    )
+                    added.append(cur.lastrowid)
+                    seen.add(text)
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+        return added
 
     def approve(self, entry_id: int) -> None:
         if self.get(entry_id).status != "proposed":

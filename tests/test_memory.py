@@ -9,7 +9,7 @@ import pytest
 
 from forgemind import cli
 from forgemind.memory import Store
-from forgemind.memory.__main__ import propose
+from forgemind.memory.__main__ import propose, propose_record
 from test_forgemind import FakeModel
 
 
@@ -83,6 +83,17 @@ def test_proposals_come_from_a_run_and_wait_for_approval(store, tmp_path):
     assert propose(store, record, None) == []  # no duplicates
     assert store.relevant("capacity", "a") == []
     assert store.entries("a")[0].origin == "r1"
+
+
+def test_propose_record_works_in_memory_and_rejects_bad_payload(store):
+    payload = {
+        "run_id": "r2", "project": "b", "report": {"top_risks": ["t-01"]},
+        "findings": [{"id": "t-01", "title": "Auth", "claim": "missing check"}],
+    }
+    assert len(propose_record(store, payload, None)) == 1
+    assert propose_record(store, payload, None) == []
+    with pytest.raises(ValueError):
+        propose_record(store, {"not": "scrutiny"}, None)
 
 
 def test_scrutiny_receives_memory_and_records_it(tmp_path, monkeypatch):

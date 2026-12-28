@@ -30,7 +30,7 @@ from ..execution.tasks import STATUSES, TaskStore
 from ..hackathon import graph as session_graph
 from ..hackathon.schemas import StageName
 from ..hackathon.store import SessionStore
-from ..memory.__main__ import propose
+from ..memory.__main__ import propose_record
 from ..memory.store import KINDS
 
 LOCAL_HOSTS = ["127.0.0.1", "localhost", "testserver"]
@@ -141,10 +141,10 @@ def create_app(service: RunService | None = None) -> FastAPI:
         return await call_next(request)
 
     def store() -> memory.Store:
-        return memory.Store(memory.default_path())
+        return memory.Store(service.store.path)
 
     def tasks_store() -> TaskStore:
-        return TaskStore(memory.default_path())
+        return TaskStore(service.store.path)
 
     def run_or_404(run_id: str) -> dict:
         row = service.store.get(run_id)
@@ -241,15 +241,11 @@ def create_app(service: RunService | None = None) -> FastAPI:
         row = run_or_404(body.run_id)
         if row["workflow"] != "scrutiny" or not row["record"]:
             raise HTTPException(422, "proposals come from a finished scrutiny run")
-        path = Path(".forgemind") / "propose.json"
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(row["record"], encoding="utf-8")
         try:
-            return {"proposed": propose(store(), path, None)}
+            record = json.loads(row["record"])
+            return {"proposed": propose_record(store(), record, None)}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        finally:
-            path.unlink(missing_ok=True)
 
     @app.post("/api/memory/{entry_id}/approve")
     def approve(entry_id: int):
@@ -433,18 +429,37 @@ def create_app(service: RunService | None = None) -> FastAPI:
             raise HTTPException(422, "the API accepts GitHub URLs only")
         if body.stage == "fix":
             raise HTTPException(422, "fix runs from the command line or /api/fixes/propose")
+        run_id: str | None = None
+        attached = False
+
+        def _rollback() -> None:
+            if attached and run_id is not None:
+                try:
+                    sessions().detach(session_id, run_id)
+                except Exception:
+                    pass
+            if run_id is not None:
+                service.store.delete_queued(run_id)
+
         try:
             inputs, used_ids = session_graph.prepare_stage_inputs(
                 body.stage, body.inputs, session_id, sessions(), service.store
             )
-            run_id = service.submit(body.stage, inputs)
+            run_id, spec, parsed = service.prepare(body.stage, inputs)
             sessions().attach(session_id, body.stage, run_id, used_ids)
+            attached = True
+            service.enqueue(run_id, spec, parsed)
             return {"run_id": run_id, "input_run_ids": used_ids}
         except ValidationError as exc:
+            _rollback()
             raise HTTPException(422, exc.errors(include_url=False, include_context=False,
                                                 include_input=False)) from None
         except ValueError as exc:
+            _rollback()
             raise HTTPException(422, str(exc)) from None
+        except Exception:
+            _rollback()
+            raise
 
     if UI.is_dir():  # mounted last, so it never shadows an API route
         app.mount("/", StaticFiles(directory=UI, html=True), name="ui")

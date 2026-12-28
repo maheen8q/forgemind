@@ -24,12 +24,17 @@ def make(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
     monkeypatch.setattr(nodes, "RETRY_WAITS", (0, 0))
+    services: list[RunService] = []
 
     def build(model_factory=lambda name: FakeModel(), env=None):
-        return RunService(RunStore(tmp_path / "m.db"),
-                          lambda: Context(env=env or {}, model_factory=model_factory))
+        svc = RunService(RunStore(tmp_path / "m.db"),
+                         lambda: Context(env=env or {}, model_factory=model_factory))
+        services.append(svc)
+        return svc
 
-    return build
+    yield build
+    for svc in services:
+        svc.shutdown(wait=True)
 
 
 def wait(client, run_id, timeout: float = 20.0):
@@ -38,7 +43,7 @@ def wait(client, run_id, timeout: float = 20.0):
         run = client.get(f"/api/runs/{run_id}").json()
         if run["status"] not in ("queued", "running"):
             return run
-        time.sleep(0.02)
+        time.sleep(0.05)
     raise AssertionError(f"run {run_id} did not finish within {timeout:.0f}s")
 
 
@@ -239,7 +244,7 @@ def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeyp
         lambda: Context(env={"FORGEMIND_MODEL": "fake-fix", "FORGEMIND_BACKUP_MODEL": "none"},
                         model_factory=lambda name: fixer([GOOD])),
     )
-    request.addfinalizer(lambda: service.pool.shutdown(wait=False))
+    request.addfinalizer(lambda: service.shutdown(wait=True))
     monkeypatch.setenv("FORGEMIND_ALLOWED_FOLDERS", str(allowed))
     client = TestClient(create_app(service))
 
@@ -283,3 +288,94 @@ def test_fix_browser_approval_allowlist_hash_and_one_time_code(tmp_path, monkeyp
     # Reusing the same run/code is refused.
     assert client.post(f"/api/fixes/{run_id}/apply",
                        json={"diff_hash": dhash, "code": code}).status_code == 409
+
+
+def test_memory_propose_uses_no_temp_file_and_handles_concurrency(make, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = TestClient(create_app(make()))
+    run_id = client.post("/api/runs", json={"workflow": "scrutiny", "inputs": SCRUTINY}).json()["run_id"]
+    wait(client, run_id)
+
+    def call_propose(_):
+        return client.post("/api/memory/propose", json={"run_id": run_id})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(call_propose, range(4)))
+    assert all(r.status_code == 201 for r in responses)
+    assert not (tmp_path / ".forgemind" / "propose.json").exists()
+    entries = client.get("/api/memory", params={"project": "flood"}).json()
+    assert len(entries) >= 1
+    assert len({e["text"] for e in entries}) == len(entries)
+
+
+def test_api_and_workflows_use_injected_store_db_not_default_env(tmp_path, monkeypatch):
+    from langchain_core.runnables import RunnableLambda
+    from forgemind.core.runs import Outcome
+    from forgemind.execution.tasks import DesignComponent, DesignDraft, TaskDraft, TaskStore
+    from forgemind.memory import Store
+    from forgemind.mentor.schemas import FeedbackDraft
+
+    class MiniModel:
+        def with_structured_output(self, schema):
+            if schema is DesignDraft:
+                return RunnableLambda(lambda _: DesignDraft(
+                    summary="Minimal service",
+                    components=[DesignComponent(name="api", responsibility="routes")],
+                    interfaces=["POST /items"],
+                    data=["items table"],
+                    risks=["cold start"],
+                ))
+            if schema is FeedbackDraft:
+                return RunnableLambda(lambda _: FeedbackDraft(
+                    assessment="strong",
+                    what_you_got_right=["backpressure"],
+                    gaps=[],
+                    explanation="Bounded queues prevent unbounded memory growth.",
+                    follow_up="Compare drop-oldest vs blocking producers.",
+                ))
+            return RunnableLambda(lambda _: schema(tasks=[
+                TaskDraft(key="A", title="First", acceptance="ok", hours=1),
+                TaskDraft(key="B", title="Second", acceptance="ok", depends_on=["A"], hours=2),
+            ]))
+
+    monkeypatch.chdir(tmp_path)
+    default_db = tmp_path / "default.db"
+    injected_db = tmp_path / "injected.db"
+    monkeypatch.setenv("FORGEMIND_MEMORY", str(default_db))
+
+    Store(injected_db).add("prefer SQLite", "decision", "iso")
+    run_store = RunStore(injected_db)
+    qid = run_store.create("mentor", {"topic": "queues", "project": "iso"}, "api")
+    run_store.succeed(qid, Outcome(
+        run_id=qid,
+        label="mentor",
+        summary="Mentor question",
+        markdown="# Q",
+        record={"stage": "question", "topic": "queues", "question": "Why bound a queue?",
+                "context": "bounded memory"},
+    ))
+
+    service = RunService(
+        run_store,
+        lambda: Context(env={"FORGEMIND_BACKUP_MODEL": "none"},
+                        model_factory=lambda name: MiniModel()),
+    )
+    try:
+        client = TestClient(create_app(service))
+        assert [e["text"] for e in client.get("/api/memory", params={"project": "iso"}).json()] == [
+            "prefer SQLite"
+        ]
+        job, _ = service.execute("plan", {"goal": "ship the first version", "project": "iso"})
+        assert service.store.get(job)["status"] == "succeeded"
+        assert [t.title for t in TaskStore(injected_db).tasks("iso")] == ["First", "Second"]
+        assert [t["title"] for t in client.get("/api/tasks", params={"project": "iso"}).json()] == [
+            "First", "Second"
+        ]
+        mjob, _ = service.execute("mentor", {
+            "question_run_id": qid, "user_answer": "To apply backpressure and cap memory."
+        })
+        assert service.store.get(mjob)["status"] == "succeeded"
+        assert not default_db.exists()
+    finally:
+        service.shutdown(wait=True)

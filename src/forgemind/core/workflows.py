@@ -255,7 +255,7 @@ class PlanInputs(Inputs):
 @register("plan", "Design and plan tasks", PlanInputs)
 def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
     notes = ctx.recall(inputs.goal, inputs.project)
-    store = TaskStore(memory.default_path())
+    store = TaskStore(ctx.resolved_db_path())
     existing_done = (
         [t.title for t in store.tasks(inputs.project) if t.status == "done"]
         if inputs.replan else []
@@ -381,7 +381,7 @@ def run_mentor(inputs: MentorInputs, ctx: Context) -> Outcome:
             raise ValueError("user_answer is required when answering a mentor question run")
         from .runs import RunStore
 
-        row = RunStore(memory.default_path()).get(source_qid)
+        row = RunStore(ctx.resolved_db_path()).get(source_qid)
         if row is None or row["workflow"] != "mentor" or row["status"] != "succeeded":
             raise ValueError(f"run {source_qid} is not a finished mentor question run")
         rec = json.loads(row["record"] or "{}")
