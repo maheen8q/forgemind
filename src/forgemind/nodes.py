@@ -7,6 +7,8 @@ import json
 import logging
 import time
 
+import httpx
+
 from langchain_core.exceptions import ModelError
 
 from . import logic, prompts
@@ -54,10 +56,15 @@ def ask(model, schema, system: str, user: str):
             known = isinstance(exc, ModelError)
             if known and not exc.is_retryable:
                 raise
+            switchable = (
+                known
+                or isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError))
+                or str(exc) == "model returned no parsable output"
+            )
             if attempt < len(RETRY_WAITS):
                 time.sleep(RETRY_WAITS[attempt])
                 attempt += 1
-            elif known and hasattr(model, "skip") and model.skip(exc):
+            elif switchable and hasattr(model, "skip") and model.skip(exc):
                 attempt = 0
             else:
                 raise

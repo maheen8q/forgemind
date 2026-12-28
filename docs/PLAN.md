@@ -142,3 +142,12 @@ open-source workflow ships as a first version.
 - **Adopted / adapted:** lightweight `read_only` / `requires_approval` metadata on `Workflow`; typed SSE events with `is_error`, `duration_ms`, and `payload`; paced sequential `evals/runner.py` for free-tier quota stability.
 - **Deferred beyond 1 Jan 2027:** node-level LangGraph checkpointing/resume, non-Python test execution in Docker sandbox, mentor web search, optional MCP wrapper.
 - **Rejected:** Microsoft Foundry, Aspire, Cosmos DB, Azure Monitor/OTel collector, A2A Starlette/JSON-RPC, sequential text-only pipeline, keyword routing, unapproved raw chat-history dumps.
+
+### `v0.4.1` — Hackathon stability release
+
+- Shared `src/forgemind/core/db.py` enables `WAL`, `synchronous=NORMAL`, and `busy_timeout=10000` across all 4 SQLite stores (`RunStore`, `SessionStore`, `MemoryStore`, `TaskStore`—fixing missing `timeout` in `tasks.py`).
+- Single atomic `BEGIN IMMEDIATE` transaction for `runs` + `session_runs` (`RunStore.create_and_attach` + `RunService.prepare_for_session`) eliminates orphaned queued runs on mid-request crashes.
+- SSE stream guards against missing run rows and sets `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+- Backup model failover now triggers after retries on `None`/unparsable output and transient `TimeoutError` / `ConnectionError` / `httpx.TransportError`, and reports `All models unavailable:` instead of misleadingly blaming `PerDay` quota.
+- `RunService._run` records real elapsed `duration_ms` on every emitted stage event.
+- Recorded live `fix apply` (`20261228-163000-e7b4`) in `README.md`.

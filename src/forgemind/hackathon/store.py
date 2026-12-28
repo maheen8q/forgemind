@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+from ..core.db import connect as db_connect
 from .schemas import STAGES, AttachedRun, Session
 
 SCHEMA = """
@@ -45,9 +46,7 @@ class SessionStore:
             db.executescript(SCHEMA)
 
     def _connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        return db
+        return db_connect(self.path)
 
     def _write(self, sql: str, args=()) -> None:
         with closing(self._connect()) as db, db:

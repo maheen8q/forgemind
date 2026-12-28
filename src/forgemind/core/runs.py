@@ -3,12 +3,14 @@
 import json
 import logging
 import sqlite3
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 from .context import Context
+from .db import connect as db_connect
 from .workflows import Outcome, get, new_run_id
 
 log = logging.getLogger("forgemind")
@@ -68,10 +70,8 @@ class RunStore:
             if "payload" not in cols:
                 db.execute("ALTER TABLE events ADD COLUMN payload TEXT")
 
-    def _connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        return db
+    def _connect(self, *, isolation_level: str | None = ""):
+        return db_connect(self.path, isolation_level=isolation_level)
 
     def _write(self, sql: str, args=()) -> None:
         with closing(self._connect()) as db, db:
@@ -139,6 +139,34 @@ class RunStore:
             cur = db.execute("DELETE FROM runs WHERE id=? AND status='queued'", (job,))
             return cur.rowcount > 0
 
+    def create_and_attach(self, workflow: str, inputs: dict, source: str,
+                          session_id: str, stage: str,
+                          input_run_ids: list[str] | None = None) -> str:
+        """Insert into `runs` and `session_runs` in one atomic BEGIN IMMEDIATE transaction."""
+        job = new_run_id()
+        now = _now()
+        dedup_inputs = list(dict.fromkeys(input_run_ids or []))
+        with closing(self._connect(isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if db.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone() is None:
+                    raise ValueError(f"no such session {session_id}")
+                db.execute(
+                    "INSERT INTO runs (id, workflow, project, status, source, created_at, inputs) "
+                    "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                    (job, workflow, inputs.get("project"), source, now, json.dumps(inputs)),
+                )
+                db.execute(
+                    "INSERT INTO session_runs (session_id, stage, run_id, input_run_ids, attached_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (session_id, stage, job, json.dumps(dedup_inputs), now),
+                )
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return job
+
     def close_orphans(self) -> None:
         """API runs cut off by a restart can never finish."""
         for row in self._read("SELECT id FROM runs WHERE source='api' "
@@ -166,6 +194,16 @@ class RunService:
         job = self.store.create(workflow, inputs.model_dump(), "api")
         return job, spec, inputs
 
+    def prepare_for_session(self, session_id: str, stage: str, raw: dict,
+                            input_run_ids: list[str] | None = None):
+        """Validate inputs and atomically create + attach a queued run to a session."""
+        spec = get(stage)
+        inputs = spec.inputs.model_validate(raw)
+        job = self.store.create_and_attach(
+            stage, inputs.model_dump(), "api", session_id, stage, input_run_ids,
+        )
+        return job, spec, inputs
+
     def enqueue(self, job: str, spec, inputs) -> None:
         """Schedule a previously prepared queued run on the worker pool."""
         self.pool.submit(self._background, job, spec, inputs)
@@ -188,7 +226,15 @@ class RunService:
     def _run(self, job, spec, inputs) -> Outcome:
         ctx = self.context_factory()
         ctx.run_id = job
-        ctx.emit = lambda stage: self.store.event(job, stage)
+        last_mark = [time.monotonic()]
+
+        def _emit(stage: str) -> None:
+            now_mark = time.monotonic()
+            elapsed_ms = max(0, int((now_mark - last_mark[0]) * 1000))
+            last_mark[0] = now_mark
+            self.store.event(job, stage, duration_ms=elapsed_ms)
+
+        ctx.emit = _emit
         if ctx.db_path is None:
             ctx.db_path = self.store.path
         self.store.start(job)

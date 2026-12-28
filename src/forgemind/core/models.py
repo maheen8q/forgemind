@@ -61,6 +61,8 @@ class FallbackModel:
                 try:
                     chain = pool.get(name).with_structured_output(schema)
                     result = chain.invoke(messages, config)  # config carries token counting
+                    if result is None:
+                        raise ValueError("model returned no parsable output")
                 except Exception as exc:
                     if not is_daily_limit(exc):
                         exc.forgemind_model = name  # so the caller can skip this one
@@ -79,8 +81,10 @@ class FallbackModel:
                     pool.calls.append((step, name))
                 return result
             down = [n for n in self.names if n in pool.down]
-            also = f"; unavailable: {', '.join(down)}" if down else ""
             spent = [n for n in self.names if n in pool.spent]
+            if not spent:
+                raise RuntimeError(f"All models unavailable: {', '.join(down or self.names)}")
+            also = f"; unavailable: {', '.join(down)}" if down else ""
             raise RuntimeError(f"PerDay quota used up on: {', '.join(spent)}{also}")
 
         return RunnableLambda(call)

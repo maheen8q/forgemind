@@ -9,6 +9,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from ..core.db import connect as db_connect
+
 PROFILE_KINDS = ("preference", "learning")  # about you: shared by all projects
 PROJECT_KINDS = ("decision", "problem", "lesson", "milestone", "discovery")
 KINDS = PROFILE_KINDS + PROJECT_KINDS
@@ -53,9 +55,7 @@ class Store:
             db.execute(SCHEMA)
 
     def _db(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        return closing(db)  # close promptly: Windows locks open files
+        return closing(db_connect(self.path))  # WAL + busy_timeout; close promptly on Windows
 
     def _rows(self, sql: str, args=()) -> list[Entry]:
         with self._db() as db:

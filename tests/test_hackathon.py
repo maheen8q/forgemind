@@ -237,7 +237,6 @@ def test_adaptive_session_api_end_to_end_and_security_guards(tmp_path, monkeypat
 
 def test_run_stage_rolls_back_when_attach_or_enqueue_fails(tmp_path, monkeypatch):
     from test_forgemind import FakeModel
-    from forgemind.hackathon.store import SessionStore
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FORGEMIND_MEMORY", str(tmp_path / "m.db"))
@@ -262,13 +261,13 @@ def test_run_stage_rolls_back_when_attach_or_enqueue_fails(tmp_path, monkeypatch
     }).json()["session"]["id"]
 
     try:
-        # 1. Attach failure: queued run is deleted and never enqueued.
-        orig_attach = SessionStore.attach
+        # 1. Atomic create_and_attach failure: nothing written and never enqueued.
+        orig_create_and_attach = RunStore.create_and_attach
 
-        def boom_attach(self, *args, **kwargs):
+        def boom_create_and_attach(self, *args, **kwargs):
             raise RuntimeError("simulated attach failure")
 
-        monkeypatch.setattr(SessionStore, "attach", boom_attach)
+        monkeypatch.setattr(RunStore, "create_and_attach", boom_create_and_attach)
         resp = client.post(f"/api/sessions/{sid}/run-stage", json={
             "stage": "scrutiny",
             "inputs": {"proposal": "A rollback proposal.", "members": 2, "hours": 6},
@@ -279,7 +278,7 @@ def test_run_stage_rolls_back_when_attach_or_enqueue_fails(tmp_path, monkeypatch
         assert client.get(f"/api/sessions/{sid}").json()["runs"] == []
 
         # 2. Enqueue failure: session link is detached and queued run is deleted.
-        monkeypatch.setattr(SessionStore, "attach", orig_attach)
+        monkeypatch.setattr(RunStore, "create_and_attach", orig_create_and_attach)
 
         def boom_enqueue(job, spec, inputs):
             raise RuntimeError("simulated enqueue failure")

@@ -210,7 +210,12 @@ def create_app(service: RunService | None = None) -> FastAPI:
         async def events():
             nonlocal seen
             while not await request.is_disconnected():
-                status = service.store.get(run_id)["status"]  # read before the events
+                row = service.store.get(run_id)  # read before the events
+                if row is None:
+                    end_data = {"status": "missing", "is_error": True}
+                    yield f"event: end\ndata: {json.dumps(end_data)}\n\n"
+                    return
+                status = row["status"]
                 for e in service.store.events(run_id, after=seen):
                     seen = e["seq"]
                     kind = e.get("kind") or "stage"
@@ -222,7 +227,11 @@ def create_app(service: RunService | None = None) -> FastAPI:
                     return
                 await asyncio.sleep(0.5)
 
-        return StreamingResponse(events(), media_type="text/event-stream")
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/api/memory")
     def list_memory(project: str | None = None, history: bool = False):
@@ -430,24 +439,22 @@ def create_app(service: RunService | None = None) -> FastAPI:
         if body.stage == "fix":
             raise HTTPException(422, "fix runs from the command line or /api/fixes/propose")
         run_id: str | None = None
-        attached = False
 
         def _rollback() -> None:
-            if attached and run_id is not None:
+            if run_id is not None:
                 try:
                     sessions().detach(session_id, run_id)
                 except Exception:
                     pass
-            if run_id is not None:
                 service.store.delete_queued(run_id)
 
         try:
             inputs, used_ids = session_graph.prepare_stage_inputs(
                 body.stage, body.inputs, session_id, sessions(), service.store
             )
-            run_id, spec, parsed = service.prepare(body.stage, inputs)
-            sessions().attach(session_id, body.stage, run_id, used_ids)
-            attached = True
+            run_id, spec, parsed = service.prepare_for_session(
+                session_id, body.stage, inputs, used_ids,
+            )
             service.enqueue(run_id, spec, parsed)
             return {"run_id": run_id, "input_run_ids": used_ids}
         except ValidationError as exc:

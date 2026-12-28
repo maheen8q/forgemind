@@ -7,6 +7,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ..core.db import connect as db_connect
+
 STATUSES = ("todo", "doing", "done")
 
 
@@ -90,7 +92,7 @@ class TaskStore:
             db.execute("CREATE TABLE IF NOT EXISTS task_deps (task INTEGER, needs INTEGER)")
 
     def _db(self):
-        return closing(sqlite3.connect(self.path))
+        return closing(db_connect(self.path, row_factory=False))
 
     def add_plan(self, project: str, drafts: list[TaskDraft]) -> list[int]:
         ordered = order(drafts)
