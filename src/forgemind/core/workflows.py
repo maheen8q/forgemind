@@ -467,6 +467,7 @@ def run_plan(inputs: PlanInputs, ctx: Context) -> Outcome:
 
     body = render_plan_markdown(
         run_id=run_id,
+        project=inputs.project,
         goal=inputs.goal,
         plan_status=plan_status,
         design=design,
