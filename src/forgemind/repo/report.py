@@ -46,8 +46,10 @@ def markdown(target, ref, state, repo=None) -> str:
         evidence_ok = bool(good)
     repo_kind = state.get("repo_kind") or (repo.repo_kind if repo is not None else "unknown")
     repo_status = state.get("repo_status") or "unknown"
+    strategy = state.get("strategy") or "general"
 
     meta_lines = [
+        f"- **Strategy:** {strategy}",
         f"- **Investigation status:** {inv_status}",
         f"- **Evidence sufficient:** {'yes' if evidence_ok else 'no'}",
         f"- **Repository kind:** {repo_kind}",
@@ -63,6 +65,22 @@ def markdown(target, ref, state, repo=None) -> str:
         )
     out += meta_lines + [""]
 
+    cov = state.get("coverage") or {}
+    if cov:
+        out += [
+            "## Investigation coverage",
+            f"- **Selected candidates:** {cov.get('files_selected', 0)} "
+            f"(read: {cov.get('files_read', 0)} — source: {cov.get('source_files_inspected', 0)}/"
+            f"{cov.get('source_files_indexed', 0)}, tests: {cov.get('test_files_inspected', 0)}/"
+            f"{cov.get('test_files_indexed', 0)}, docs: {cov.get('doc_files_inspected', 0)}, "
+            f"config: {cov.get('config_files_inspected', 0)})",
+            f"- **Symbols examined:** {cov.get('symbols_examined', 0)} / {cov.get('symbols_indexed', 0)}",
+            f"- **Skipped files:** {cov.get('skipped_count', 0)}",
+            f"- **Context budget used:** {cov.get('budget_chars_used', 0):,} / "
+            f"{cov.get('budget_chars_limit', 0):,} chars",
+            "",
+        ]
+
     summary = (state.get("summary") or "").strip()
     if summary:
         out += ["## Overview", summary, ""]
@@ -73,20 +91,61 @@ def markdown(target, ref, state, repo=None) -> str:
         out += [
             "_Code checked that each cited line exists and was read. Whether the explanation "
             "is right is the model's judgement. Evidence tags distinguish verified implementation "
-            "from documentation and configuration._",
+            "from documentation and configuration; finding limited protections does not prove the "
+            "entire repository is secure._",
             "",
             "## Findings",
         ]
         for f in good:
+            end_line = getattr(f, "end_line", None)
+            loc = f"{f.path}:{f.line}" + (f"-{end_line}" if end_line and end_line > f.line else "")
             where = f" in `{f.symbol}`" if f.symbol else ""
             kind = getattr(f, "evidence_kind", "implementation")
-            tag = f" [{kind}]" if kind else ""
+            fkind = getattr(f, "finding_kind", "general")
+            sev = getattr(f, "severity", "none")
+            conf = getattr(f, "confidence", "medium")
+            title = (getattr(f, "title", "") or "").strip()
+            tags = [f"[{kind}]"]
+            if fkind and fkind != "general":
+                tags.append(f"[{fkind}]")
+            if sev and sev != "none":
+                tags.append(f"[severity: {sev}]")
+            tag_str = " " + " ".join(tags)
+            headline = f"{title} — {f.explanation}" if title else f.explanation
             out += [
-                f"- **{f.path}:{f.line}**{where}{tag}: {f.explanation}",
+                f"- **{loc}**{where}{tag_str}: {headline}",
                 f"  - `{' '.join(f.quote.split()).replace('`', chr(39))}`",
-                f"  - **Cross-examination: {f.review}.** {f.review_note}".rstrip(),
             ]
+            impact = (getattr(f, "impact", "") or "").strip()
+            remediation = (getattr(f, "remediation", "") or "").strip()
+            if impact:
+                out.append(f"  - **Impact:** {impact}")
+            if remediation:
+                out.append(f"  - **Remediation:** {remediation}")
+            out.append(
+                f"  - **Confidence:** {conf} · **Cross-examination: {f.review}.** {f.review_note}".rstrip()
+                if strategy == "security"
+                else f"  - **Cross-examination: {f.review}.** {f.review_note}".rstrip()
+            )
         out.append("")
+
+    doc_conflicts = state.get("doc_conflicts") or []
+    if doc_conflicts:
+        out += ["## Conflicting or stale documentation"]
+        for c in doc_conflicts:
+            out.append(
+                f"- **`{c['doc_path']}:{c['doc_line']}` ({c['technology']}):** "
+                f"{c['contradiction']} Quote: `{str(c['claim']).replace('`', chr(39))}`"
+            )
+        out.append("")
+
+    uninspected = state.get("uninspected_areas") or []
+    if uninspected:
+        out += [
+            "## Uninspected areas",
+            *[f"- `{u}`" if "/" in u or "." in u else f"- {u}" for u in uninspected[:20]],
+            "",
+        ]
 
     if bad:
         out += [
@@ -112,7 +171,8 @@ def markdown(target, ref, state, repo=None) -> str:
                 info = repo.file_meta[p]
                 cites = cited_counts.get(p, 0)
                 cite_note = f", {cites} cited" if cites else ""
-                out.append(f"- `{p}:{a}-{b}` ({info.kind}, {info.lines} lines{cite_note})")
+                red_note = f", {info.redacted} redacted" if getattr(info, "redacted", 0) else ""
+                out.append(f"- `{p}:{a}-{b}` ({info.kind}, {info.lines} lines{red_note}{cite_note})")
                 snippet = _excerpt(repo, p, a, b)
                 if snippet:
                     out.append(f"  - Excerpt: `{snippet}`")

@@ -235,11 +235,21 @@ def run_repository(inputs: RepoInputs, ctx: Context) -> Outcome:
         "investigation_status": inv_status,
         "evidence_sufficient": evidence_ok,
         "skipped_files": [s.model_dump() for s in repo.skipped_files],
+        "strategy": state.get("strategy", "general"),
+        "coverage": state.get("coverage", {}),
+        "doc_conflicts": state.get("doc_conflicts", []),
+        "uninspected_areas": state.get("uninspected_areas", []),
     }
     verified = sum(f.verified for f in state["findings"])
     disputed = sum(f.review in ("overstated", "wrong") for f in state["findings"])
+    strategy = state.get("strategy", "general")
+    cov = state.get("coverage") or {}
+    src_note = (
+        f" | source: {cov.get('source_files_inspected', 0)}/{cov.get('source_files_indexed', 0)}"
+        if cov else ""
+    )
     summary = (
-        f"Status: {inv_status} [{repo_kind}] | "
+        f"Status: {inv_status} [{strategy}/{repo_kind}]{src_note} | "
         f"citations: {verified}/{len(state['findings'])} | disputed: {disputed}"
     )
     if not evidence_ok and state.get("errors"):

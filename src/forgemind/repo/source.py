@@ -13,7 +13,21 @@ from pydantic import BaseModel
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?")
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "runs", "dist", "build",
              ".forgemind"}
+# Keep SECRET strict: sandbox.py reuses SECRET.pattern to exclude all .env* files from Docker copies.
 SECRET = re.compile(r"^\.env(\..*)?$|\.(pem|key|pfx|p12|db|sqlite3?)$|^id_(rsa|ed25519)$")
+# Safe environment templates eligible ONLY for read-only inspection with value redaction.
+ENV_TEMPLATE = re.compile(r"^\.env\.(example|sample|template|dist)$")
+_ENV_LINE_RE = re.compile(r"^(\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*)(.*)$")
+_SENSITIVE_KEY_RE = re.compile(
+    r"(KEY|SECRET|TOKEN|PASS|PWD|CREDENTIAL|AUTH|PRIVATE|WEBHOOK|DSN|URI|URL)",
+    re.IGNORECASE,
+)
+_SAFE_PLACEHOLDER_RE = re.compile(
+    r"^$|^(true|false|yes|no|\d+(?:\.\d+)?|localhost|127\.0\.0\.1|0\.0\.0\.0|"
+    r"none|null|example|changeme|change_me|your[_-].*|<.*>|\$\{.*\}|"
+    r"google_genai:[A-Za-z0-9_.:-]+|openai:[A-Za-z0-9_.:-]+|anthropic:[A-Za-z0-9_.:-]+)$",
+    re.IGNORECASE,
+)
 BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tiff",
     ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".webm",
@@ -105,6 +119,46 @@ def head_commit(folder: Path) -> str:
     return _git("rev-parse", "HEAD", cwd=folder)
 
 
+def redact_env_template(text: str) -> tuple[str, int]:
+    """Redact potentially secret values in .env.example-style files while keeping placeholders."""
+    redacted_count = 0
+    out_lines: list[str] = []
+    for raw_line in text.split("\n"):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            out_lines.append(raw_line)
+            continue
+        match = _ENV_LINE_RE.match(raw_line)
+        if not match:
+            out_lines.append(raw_line)
+            continue
+        prefix, raw_val = match.group(1), match.group(2).strip()
+        # Strip inline comment only for unquoted values.
+        val = raw_val
+        comment = ""
+        if val and val[0] not in ("'", '"') and " #" in val:
+            val, comment = val.split(" #", 1)
+            val = val.strip()
+            comment = " #" + comment
+        unquoted = val.strip("'\"")
+        key_name = prefix.split("=", 1)[0].strip()
+        looks_sensitive_val = bool(
+            unquoted
+            and not _SAFE_PLACEHOLDER_RE.match(unquoted)
+            and (
+                _SENSITIVE_KEY_RE.search(key_name)
+                or re.search(r"://[^/\s]+:[^@\s]+@", unquoted)  # credentials in URL
+                or re.match(r"^(sk-|AIza|ghp_|gho_|xoxb-|AKIA)[A-Za-z0-9_-]{8,}", unquoted)
+            )
+        )
+        if looks_sensitive_val:
+            redacted_count += 1
+            out_lines.append(f"{prefix}<REDACTED>{comment}")
+        else:
+            out_lines.append(raw_line)
+    return "\n".join(out_lines), redacted_count
+
+
 class Symbol(BaseModel):
     name: str
     path: str
@@ -119,6 +173,7 @@ class FileInfo(BaseModel):
     size_bytes: int
     is_empty: bool
     extension: str = ""
+    redacted: int = 0
 
 
 class SkippedFile(BaseModel):
@@ -136,6 +191,8 @@ def classify_file(rel_path: str) -> FileKind:
 
     if name in {".gitkeep", ".keep"}:
         return "other"
+    if ENV_TEMPLATE.match(name):
+        return "config"
     if stem == "readme" and (ext in DOC_EXTS or ext == ""):
         return "readme"
     if (name in MANIFEST_NAMES
@@ -168,11 +225,11 @@ def _file_priority(info: FileInfo) -> tuple[int, int, int, int, str]:
     elif info.kind == "manifest":
         tier = 2 if depth == 0 else 3
     elif info.kind == "doc":
-        high_signal = any(k in stem for k in ("arch", "design", "spec", "roadmap", "plan", "overview"))
+        high_signal = any(k in stem for k in ("arch", "design", "spec", "roadmap", "plan", "overview", "security"))
         low_signal = stem in {"license", "licence", "copying", "changelog"}
         tier = 4 if high_signal else (6 if low_signal else 5)
     elif info.kind == "config":
-        tier = 8 if p.name.startswith(".") else 7
+        tier = 8 if p.name.startswith(".") and not ENV_TEMPLATE.match(p.name.lower()) else 7
     elif info.kind == "source":
         entry = stem in {"main", "__main__", "app", "index", "server", "cli", "run", "init"}
         tier = 9 if entry else 10
@@ -193,6 +250,7 @@ class Repo:
         self.files: dict[str, list[str]] = {}
         self.file_meta: dict[str, FileInfo] = {}
         self.skipped_files: list[SkippedFile] = []
+        self.redacted_files: dict[str, int] = {}
         self.directories: list[str] = []
         root_resolved = Path(root)
 
@@ -223,6 +281,11 @@ class Repo:
                 if text is None:
                     self.skipped_files.append(SkippedFile(path=rel, reason=reason or "unreadable"))
                     continue
+                redacted = 0
+                if ENV_TEMPLATE.match(name.lower()):
+                    text, redacted = redact_env_template(text)
+                    if redacted:
+                        self.redacted_files[rel] = redacted
                 lines = text.split("\n")
                 try:
                     size_bytes = path.stat().st_size
@@ -237,6 +300,7 @@ class Repo:
                     size_bytes=size_bytes,
                     is_empty=is_empty,
                     extension=path.suffix.lower(),
+                    redacted=redacted,
                 )
 
         self.skipped = len(self.skipped_files)
@@ -250,7 +314,9 @@ class Repo:
         if path.is_symlink():
             return None, "symlink"
         lower_name = path.name.lower()
-        if SECRET.search(lower_name):
+        # Allow safe env templates (.env.example, .env.sample, .env.template, .env.dist);
+        # __init__ redacts secret-like values before storing them. Actual .env files stay excluded.
+        if SECRET.search(lower_name) and not ENV_TEMPLATE.match(lower_name):
             return None, "secret_pattern"
         if path.suffix.lower() in BINARY_EXTS:
             return None, "binary_extension"
@@ -271,7 +337,10 @@ class Repo:
     @classmethod
     def _text(cls, path: Path) -> str | None:
         """None for anything we should not send to a model: links, secrets, binaries."""
-        return cls._read_safe(path)[0]
+        text = cls._read_safe(path)[0]
+        if text is not None and ENV_TEMPLATE.match(path.name.lower()):
+            text, _ = redact_env_template(text)
+        return text
 
     def _symbols(self, path: str) -> list[Symbol]:
         try:
@@ -340,6 +409,7 @@ class Repo:
             "total_files": len(self.files),
             "total_symbols": len(self.symbols),
             "skipped_count": len(self.skipped_files),
+            "redacted_files": dict(self.redacted_files),
             "directories": list(self.directories),
             "by_kind": by_kind,
             "non_empty_by_kind": non_empty_by_kind,
@@ -348,7 +418,7 @@ class Repo:
             "has_meaningful_content": self.has_meaningful_content,
         }
 
-    def overview(self, limit: int = 12_000) -> str:
+    def overview(self, limit: int = 12_000, focus_paths: list[str] | None = None) -> str:
         by_path: dict[str, list[str]] = {}
         for s in self.symbols:
             by_path.setdefault(s.path, []).append(f"  {s.name} {s.start}-{s.end}")
@@ -360,14 +430,29 @@ class Repo:
             f"Python symbols: {meta['total_symbols']} (symbols aid navigation only; docs/config/non-Python files are readable directly)",
             f"Skipped files: {meta['skipped_count']}",
         ]
+        if self.redacted_files:
+            red_note = ", ".join(f"{p} ({n} redacted)" for p, n in sorted(self.redacted_files.items()))
+            lines.append(f"Redacted env templates: {red_note}")
         if self.directories:
             lines.append(f"Directories: {', '.join(self.directories[:40])}")
+
+        ordered = self.priority_files(include_empty=True)
+        if focus_paths:
+            focus_rank = {p: i for i, p in enumerate(focus_paths)}
+            ordered = sorted(
+                ordered,
+                key=lambda info: (0, focus_rank[info.path]) if info.path in focus_rank else (1, 0),
+            )
+            lines.append(f"Priority files for this question: {', '.join(focus_paths[:16])}")
+
         lines.append("")
         lines.append("Files:")
-        for info in self.priority_files(include_empty=True):
-            tag = f"{info.kind}, {info.lines} lines" + (", empty" if info.is_empty else "")
+        for info in ordered:
+            red_tag = f", {info.redacted} redacted" if info.redacted else ""
+            tag = f"{info.kind}, {info.lines} lines{red_tag}" + (", empty" if info.is_empty else "")
             lines.append(f"{info.path} [{tag}]")
-            lines.extend(by_path.get(info.path, []))
+            if not focus_paths or info.path in focus_paths:
+                lines.extend(by_path.get(info.path, [])[:16])
         if self.skipped_files:
             lines.append("")
             lines.append("Skipped:")
