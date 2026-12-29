@@ -119,6 +119,18 @@ export const IconFileText = () => (
   <Svg size={16}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6M8 13h8M8 17h6" /></Svg>
 );
 
+export const IconLock = ({ size = 16 }: IconProps = {}) => (
+  <Svg size={size}><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></Svg>
+);
+
+export const IconAlert = ({ size = 16 }: IconProps = {}) => (
+  <Svg size={size}><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><path d="M12 9v4M12 17h.01" /></Svg>
+);
+
+export const IconCheck = ({ size = 16 }: IconProps = {}) => (
+  <Svg size={size}><path d="m5 12 5 5L20 7" /></Svg>
+);
+
 export function WorkflowIcon({ workflow }: { workflow: string }) {
   if (workflow === "rulebook") return <IconBook />;
   if (workflow === "plan") return <IconPlan />;
@@ -136,11 +148,30 @@ const STATUS_LABELS: Record<string, string> = {
   interrupted: "Interrupted",
 };
 
-export function StatusBadge({ status }: { status: string }) {
-  const label = STATUS_LABELS[status] ?? status;
-  const isOk = status === "succeeded" || status === "done" || status === "active" || status === "ok" || status === "strong";
-  const isErr = status === "failed" || status === "interrupted" || status === "needs_work";
-  const isRun = status === "running" || status === "queued" || status === "doing";
+export function StatusBadge({ status, label }: { status: string; label?: string }) {
+  const text = label ?? STATUS_LABELS[status] ?? status;
+  const isOk =
+    status === "succeeded" ||
+    status === "done" ||
+    status === "active" ||
+    status === "ok" ||
+    status === "strong" ||
+    status === "valid" ||
+    status === "complete";
+  const isErr =
+    status === "failed" ||
+    status === "interrupted" ||
+    status === "needs_work" ||
+    status === "invalid" ||
+    status === "infeasible" ||
+    status === "error";
+  const isRun =
+    status === "running" ||
+    status === "queued" ||
+    status === "doing" ||
+    status === "partial" ||
+    status === "warning" ||
+    status === "needs_revision";
   return (
     <span className={`badge status-chip ${status}`}>
       {isOk && (
@@ -158,7 +189,7 @@ export function StatusBadge({ status }: { status: string }) {
           <path d="M18 6 6 18M6 6l12 12" />
         </svg>
       )}
-      <span>{label}</span>
+      <span>{text}</span>
     </span>
   );
 }
