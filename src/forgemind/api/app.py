@@ -7,6 +7,9 @@ and a single-use approval code printed only to the server terminal.
 """
 
 import asyncio
+import base64
+import binascii
+import io
 import json
 import os
 import secrets
@@ -28,6 +31,7 @@ from ..execution import fix
 from ..execution.__main__ import load_proposal, record_apply
 from ..execution.tasks import STATUSES, TaskStore
 from ..hackathon import graph as session_graph, rules as session_rules
+from ..rulebook.document import strip_headers
 from ..hackathon.schemas import StageName
 from ..hackathon.store import SessionStore
 from ..memory.__main__ import propose_record
@@ -91,6 +95,11 @@ class TaskStatusBody(BaseModel):
 class ProposeFixBody(BaseModel):
     folder: str = Field(min_length=1, max_length=500)
     project: str | None = Field(default=None, max_length=100)
+
+
+class ExtractDocumentBody(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content_base64: str = Field(min_length=1)
 
 
 class ApplyFixBody(BaseModel):
@@ -164,6 +173,45 @@ def create_app(service: RunService | None = None) -> FastAPI:
         if not row:
             raise HTTPException(404, "no such run")
         return row
+
+    MAX_DOC_BYTES = 15 * 1024 * 1024
+    ALLOWED_DOC_EXTS = {".pdf", ".md", ".txt"}
+
+    @app.post("/api/documents/extract")
+    def extract_document(body: ExtractDocumentBody):
+        filename = Path(body.filename).name[:160] or "document.pdf"
+        ext = Path(filename).suffix.lower()
+        if ext not in ALLOWED_DOC_EXTS:
+            raise HTTPException(400, "Only .pdf, .md, and .txt files are supported.")
+        try:
+            raw = base64.b64decode(body.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(400, "Invalid base64 file content.") from None
+        if not raw:
+            raise HTTPException(400, "Uploaded file is empty.")
+        if len(raw) > MAX_DOC_BYTES:
+            raise HTTPException(400, "File exceeds the 15 MB limit.")
+        if ext == ".pdf":
+            if not raw.startswith(b"%PDF-"):
+                raise HTTPException(400, "File does not look like a valid PDF.")
+            try:
+                from pypdf import PdfReader
+                reader = PdfReader(io.BytesIO(raw))
+                page_texts = [page.extract_text() or "" for page in reader.pages]
+                pages = len(reader.pages) or 1
+                extracted = strip_headers(page_texts).strip()
+            except Exception as exc:
+                raise HTTPException(400, f"Could not read PDF: {exc}") from None
+            if not extracted:
+                raise HTTPException(400, f"No text found in {filename} (a scanned PDF needs OCR).")
+        else:
+            if b"\0" in raw:
+                raise HTTPException(400, "File appears to be binary rather than plain text.")
+            extracted = raw.decode("utf-8-sig", errors="replace").strip()
+            pages = 1
+            if not extracted:
+                raise HTTPException(400, f"No text found in {filename}.")
+        return {"filename": filename, "pages": pages, "text": extracted, "chars": len(extracted)}
 
     @app.get("/api/workflows")
     def list_workflows():

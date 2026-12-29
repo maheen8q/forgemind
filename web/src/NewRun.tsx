@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { api, type RunSummary } from "./api";
 import { IconArrowRight } from "./icons";
+import { PdfAttach } from "./PdfAttach";
 import { RecentRuns } from "./RecentRuns";
 
 interface Field {
@@ -10,6 +11,7 @@ interface Field {
   required?: boolean;
   options?: string[];
   default?: string;
+  allowPdf?: boolean;
 }
 
 const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = {
@@ -17,8 +19,8 @@ const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = 
     title: "Scrutiny (proposal check)",
     cost: "5 to 8 model calls. Computed capacity checks + optional critic.",
     fields: [
-      { name: "proposal", label: "Proposal", type: "area", required: true },
-      { name: "context", label: "Context or constraints", type: "area" },
+      { name: "proposal", label: "Proposal", type: "area", required: true, allowPdf: true },
+      { name: "context", label: "Context or constraints", type: "area", allowPdf: true },
       { name: "members", label: "Team size", type: "number", required: true, default: "3" },
       { name: "hours", label: "Productive hours per person", type: "number", required: true, default: "12" },
       { name: "skills", label: "Skills (comma separated)", type: "text" },
@@ -30,8 +32,8 @@ const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = 
     title: "Rulebook and idea check",
     cost: "1 model call (2 if you include your idea). Code verifies quotes and point totals.",
     fields: [
-      { name: "rulebook", label: "Rulebook or project brief (paste text)", type: "area", required: true },
-      { name: "idea", label: "Your idea (optional)", type: "area" },
+      { name: "rulebook", label: "Rulebook or project brief (paste text or attach PDF)", type: "area", required: true, allowPdf: true },
+      { name: "idea", label: "Your idea (optional)", type: "area", allowPdf: true },
       { name: "project", label: "Project name", type: "text" },
     ],
   },
@@ -40,7 +42,7 @@ const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = 
     cost: "3 model calls plus web and paper search. Reports exact yield and rejection reasons.",
     fields: [
       { name: "question", label: "Question", type: "text", required: true },
-      { name: "context", label: "Context", type: "area" },
+      { name: "context", label: "Context", type: "area", allowPdf: true },
       { name: "project", label: "Project name", type: "text" },
     ],
   },
@@ -58,7 +60,7 @@ const FORMS: Record<string, { title: string; cost: string; fields: Field[] }> = 
     title: "Design and plan tasks",
     cost: "2 model calls (design -> tasks) plus deterministic cycle and capacity checks.",
     fields: [
-      { name: "goal", label: "Engineering goal", type: "area", required: true },
+      { name: "goal", label: "Engineering goal", type: "area", required: true, allowPdf: true },
       { name: "project", label: "Project name", type: "text", required: true },
       { name: "capacity_hours", label: "Available person-hours (optional)", type: "number" },
       { name: "replan", label: "Replan (replace unfinished tasks, keep done tasks)", type: "check" },
@@ -156,6 +158,26 @@ export function NewRun({
                 />
                 <span>{f.label}</span>
               </label>
+            ) : f.type === "area" && f.allowPdf ? (
+              <div key={workflow + f.name} style={{ marginBottom: 14 }}>
+                <div className="field-head" style={{ marginBottom: 6 }}>
+                  <label htmlFor={`field-${workflow}-${f.name}`} style={{ margin: 0 }}>
+                    <span>{f.label}</span>
+                  </label>
+                  <PdfAttach
+                    onExtract={(doc) => {
+                      const prev = value(f).trim();
+                      set(f, prev ? `${prev}\n\n${doc.text}` : doc.text);
+                    }}
+                  />
+                </div>
+                <textarea
+                  id={`field-${workflow}-${f.name}`}
+                  required={f.required}
+                  value={value(f)}
+                  onChange={(e) => set(f, e.target.value)}
+                />
+              </div>
             ) : (
               <label key={workflow + f.name}>
                 <span>{f.label}</span>

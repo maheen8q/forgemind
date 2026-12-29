@@ -193,8 +193,17 @@ async function request<T>(path: string, method = "GET", body?: unknown): Promise
   return data as T;
 }
 
+export interface ExtractedDocument {
+  filename: string;
+  pages: number;
+  text: string;
+  chars: number;
+}
+
 export const api = {
   workflows: () => request<WorkflowInfo[]>("/workflows"),
+  extractDocument: (filename: string, content_base64: string) =>
+    request<ExtractedDocument>("/documents/extract", "POST", { filename, content_base64 }),
   runs: () => request<RunSummary[]>("/runs"),
   run: (id: string) => request<Run>(`/runs/${encodeURIComponent(id)}`),
   start: (workflow: string, inputs: object) =>

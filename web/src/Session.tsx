@@ -12,6 +12,7 @@ import {
   IconTerminal,
   StatusBadge,
 } from "./icons";
+import { PdfAttach } from "./PdfAttach";
 
 const STAGES = ["rulebook", "research", "scrutiny", "repository", "plan"];
 const UPSTREAM_STAGES: Record<string, string[]> = {
@@ -545,15 +546,25 @@ export function Session({
                 />
               </label>
             </div>
-            <label>
-              <span>Idea <em className="opt">(optional)</em></span>
+            <div style={{ marginBottom: 14 }}>
+              <div className="field-head" style={{ marginBottom: 6 }}>
+                <label htmlFor="session-new-idea" style={{ margin: 0 }}>
+                  <span>Idea <em className="opt">(optional)</em></span>
+                </label>
+                <PdfAttach
+                  onExtract={(doc) =>
+                    setIdea((prev) => (prev.trim() ? `${prev.trim()}\n\n${doc.text}` : doc.text))
+                  }
+                />
+              </div>
               <textarea
+                id="session-new-idea"
                 value={idea}
                 onChange={(e) => setIdea(e.target.value)}
                 placeholder="One or two sentences on what you're building"
                 style={{ minHeight: 72 }}
               />
-            </label>
+            </div>
             <div className="grid-2">
               <label>
                 <span>Team size <em className="opt">(optional)</em></span>
@@ -615,15 +626,25 @@ export function Session({
                 Close
               </button>
             </div>
-            <label>
-              <span>Idea</span>
+            <div style={{ marginBottom: 14 }}>
+              <div className="field-head" style={{ marginBottom: 6 }}>
+                <label htmlFor="session-edit-idea" style={{ margin: 0 }}>
+                  <span>Idea</span>
+                </label>
+                <PdfAttach
+                  onExtract={(doc) =>
+                    setEditIdea((prev) => (prev.trim() ? `${prev.trim()}\n\n${doc.text}` : doc.text))
+                  }
+                />
+              </div>
               <textarea
+                id="session-edit-idea"
                 value={editIdea}
                 onChange={(e) => setEditIdea(e.target.value)}
                 placeholder="What are you building?"
                 style={{ minHeight: 72 }}
               />
-            </label>
+            </div>
             <div className="grid-2">
               <label>
                 <span>Team size</span>
@@ -693,19 +714,31 @@ export function Session({
                 />
               </label>
             )}
-            <label>
-              <span>
-                {stageToRun === "rulebook"
-                  ? "Rulebook text"
-                  : stageToRun === "research"
-                    ? "Question"
-                    : stageToRun === "repository"
-                      ? "Question"
-                      : stageToRun === "plan"
-                        ? "Goal"
-                        : "Proposal"}
-              </span>
+            <div style={{ marginBottom: 14 }}>
+              <div className="field-head" style={{ marginBottom: 6 }}>
+                <label htmlFor="session-stage-input" style={{ margin: 0 }}>
+                  <span>
+                    {stageToRun === "rulebook"
+                      ? "Rulebook text"
+                      : stageToRun === "research"
+                        ? "Question"
+                        : stageToRun === "repository"
+                          ? "Question"
+                          : stageToRun === "plan"
+                            ? "Goal"
+                            : "Proposal"}
+                  </span>
+                </label>
+                {stageToRun !== "repository" && (
+                  <PdfAttach
+                    onExtract={(doc) =>
+                      setStageInput((prev) => (prev.trim() ? `${prev.trim()}\n\n${doc.text}` : doc.text))
+                    }
+                  />
+                )}
+              </div>
               <textarea
+                id="session-stage-input"
                 value={stageInput}
                 onChange={(e) => setStageInput(e.target.value)}
                 required={
@@ -720,7 +753,7 @@ export function Session({
                 }
                 style={{ minHeight: 84 }}
               />
-            </label>
+            </div>
             {(stageToRun === "scrutiny" || stageToRun === "plan") && (
               <div className="grid-2">
                 <label>
